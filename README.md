@@ -56,7 +56,14 @@ default = "my-model"
 [model.my-model]
 base_url = "https://api.example.com/v1"
 model = "my-model"
-api_key_env = "OPENAI_API_KEY"   # omit for keyless local/internal endpoints
+env_key = "OPENAI_API_KEY"       # omit for keyless local/internal endpoints
+# Or fetch short-lived tokens from a secret manager (1Password, pass, Keychain, etc.):
+# auth_provider = "vault"
+#
+# [auth_provider.vault]
+# command = "op"
+# args = ["read", "op://Private/OpenAI/credential"]
+# token_ttl_secs = 3600
 
 # Optional: switch default session manager to FreeHand mode
 # [session]
