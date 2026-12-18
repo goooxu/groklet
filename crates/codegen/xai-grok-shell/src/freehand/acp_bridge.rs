@@ -9,16 +9,20 @@
 //!   external `git` `snapshots.git` rewind, `session.lock`, `trash/` soft-delete)
 
 use crate::agent::MvpAgent;
+use crate::extensions::notification::{PromptUsage, PromptUsageModel};
+use crate::extensions::usage::SessionUsageResponse;
 use crate::freehand::runtime::{FreehandAgent, FreehandEvent};
 use crate::freehand::store::{
-    SessionSummary, atomic_write_json, create_session, extract_item_text, find_session,
-    fork_session_in, list_sessions, read_messages, read_transcript_items, set_title, trash_session,
+    SessionSummary, atomic_write_json, clear_title, create_session, extract_item_text,
+    find_session, fork_session_in, list_sessions, read_messages, read_transcript_items, set_title,
+    trash_session,
 };
 use crate::freehand::{freehand_sessions_root, resolve_endpoint_config};
 use crate::session::fork::{ForkSessionRequest, ForkSessionResponse};
 use crate::session::{
-    CompactConversationRequest, CompactConversationResponse, ExtMethodResult, RewindMode,
-    RewindPointInfo, RewindPointsResponse, RewindResponse,
+    CompactConversationRequest, CompactConversationResponse, ContextInfo, ExtMethodResult,
+    RewindMode, RewindPointInfo, RewindPointsResponse, RewindResponse, SessionInfoData,
+    SessionInfoResponse,
 };
 use agent_client_protocol::{self as acp, Client as _};
 use serde_json::{Value, json};
@@ -41,10 +45,14 @@ impl FreehandSessionHost {
         self.sessions.borrow().get(sid.0.as_ref()).cloned()
     }
 
-    fn insert_session(&self, sid: String, agent: FreehandAgent) {
-        self.sessions
-            .borrow_mut()
-            .insert(sid, Rc::new(AsyncMutex::new(agent)));
+    fn insert_session(&self, sid: String, agent: FreehandAgent) -> Rc<AsyncMutex<FreehandAgent>> {
+        let rc = Rc::new(AsyncMutex::new(agent));
+        self.sessions.borrow_mut().insert(sid, rc.clone());
+        rc
+    }
+
+    fn insert_alias(&self, alias: String, handle: Rc<AsyncMutex<FreehandAgent>>) {
+        self.sessions.borrow_mut().insert(alias, handle);
     }
 
     pub(crate) fn remove_session(&self, sid: &acp::SessionId) {
@@ -274,9 +282,15 @@ async fn attach_freehand_session(
             .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
         let items = fh_agent.items.clone();
         let canonical_id = fh_agent.session_id.clone();
-        agent
+        let handle = agent
             .freehand_host
-            .insert_session(canonical_id, fh_agent);
+            .insert_session(canonical_id.clone(), fh_agent);
+        // If caller resumed by prefix or title, alias the requested session_id to the same handle.
+        if session_id.0.as_ref() != canonical_id {
+            agent
+                .freehand_host
+                .insert_alias(session_id.0.to_string(), handle);
+        }
         (endpoint.model, items)
     };
 
@@ -437,10 +451,17 @@ pub(crate) async fn handle_prompt(
         }
     });
 
+    let max_rounds = agent
+        .cfg
+        .borrow()
+        .cli_agent_overrides
+        .max_turns
+        .map(|n| n as usize);
+
     let turn_res = {
         let mut fh_guard = handle.lock().await;
         fh_guard
-            .run_user_turn(&user_text, None, cancel.clone(), |ev| {
+            .run_user_turn(&user_text, max_rounds, cancel.clone(), |ev| {
                 let _ = ev_tx.send(ev);
             })
             .await
@@ -460,12 +481,12 @@ pub(crate) async fn handle_prompt(
             } else {
                 acp::StopReason::EndTurn
             };
+            let usage = {
+                let fh_guard = handle.lock().await;
+                build_prompt_usage(&fh_guard)
+            };
             let meta = json!({
-                "usage": {
-                    "input_tokens": outcome.input_tokens,
-                    "output_tokens": outcome.output_tokens,
-                    "total_tokens": outcome.input_tokens + outcome.output_tokens,
-                },
+                "usage": usage,
                 "sessionMode": "freehand",
                 "transcriptEdits": outcome.transcript_edits,
             });
@@ -538,7 +559,7 @@ pub(crate) async fn try_handle_ext_method(
         "x.ai/session/info" => Some(handle_ext_session_info(agent, args).await),
         "x.ai/session/usage" => Some(handle_ext_session_usage(agent, args).await),
         "x.ai/session/close" => Some(handle_ext_session_close(agent, args).await),
-        "x.ai/session/rename" => Some(handle_ext_session_rename(args).await),
+        "x.ai/session/rename" => Some(handle_ext_session_rename(agent, args).await),
         "x.ai/session/delete" => Some(handle_ext_session_delete(agent, args).await),
         "x.ai/session/fork" => Some(handle_ext_session_fork(args).await),
         m if m.starts_with("x.ai/compact_conversation") => {
@@ -599,6 +620,29 @@ async fn handle_ext_session_list(args: &acp::ExtRequest) -> Result<acp::ExtRespo
     .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
 
+fn build_prompt_usage(fh: &FreehandAgent) -> PromptUsage {
+    let totals = PromptUsageModel {
+        input_tokens: fh.meta.input_tokens,
+        output_tokens: fh.meta.output_tokens,
+        total_tokens: fh.meta.input_tokens + fh.meta.output_tokens,
+        cached_read_tokens: fh.meta.cached_tokens,
+        cache_creation_tokens: fh.meta.cache_write_tokens,
+        reasoning_tokens: fh.meta.reasoning_tokens,
+        model_calls: fh.meta.model_calls,
+        ..Default::default()
+    };
+    let mut model_usage = indexmap::IndexMap::new();
+    if !fh.endpoint.model.is_empty() && totals.total_tokens > 0 {
+        model_usage.insert(fh.endpoint.model.clone(), totals.clone());
+    }
+    PromptUsage {
+        totals,
+        model_usage,
+        num_turns: fh.meta.turn,
+        usage_is_incomplete: false,
+    }
+}
+
 async fn handle_ext_session_info(
     agent: &MvpAgent,
     args: &acp::ExtRequest,
@@ -612,31 +656,38 @@ async fn handle_ext_session_info(
         .or_else(|| agent.freehand_host.first_session_id());
 
     let Some(sid_str) = sid_str else {
-        return ExtMethodResult::success(json!({}))
-            .to_ext_response()
-            .map_err(|e| acp::Error::internal_error().data(e.to_string()));
+        return Err(acp::Error::resource_not_found(Some(
+            "no active FreeHand session".into(),
+        )));
     };
     let Some(handle) = agent.freehand_host.get_session(&acp::SessionId::new(sid_str)) else {
-        return ExtMethodResult::success(json!({}))
-            .to_ext_response()
-            .map_err(|e| acp::Error::internal_error().data(e.to_string()));
+        return Err(acp::Error::resource_not_found(Some(
+            "FreeHand session not found".into(),
+        )));
     };
     let fh = handle.lock().await;
-    let payload = json!({
-        "sessionId": fh.session_id,
-        "cwd": fh.cwd.to_string_lossy(),
-        "model": fh.endpoint.model,
-        "sessionMode": "freehand",
-        "transcriptPath": fh.transcript_path().to_string_lossy(),
-        "turns": fh.meta.turn,
-        "transcriptEdits": fh.meta.transcript_edits,
-        "contextInfo": {
-            "totalTokens": fh.meta.last_context_tokens,
-            "contextWindow": fh.endpoint.context_window.unwrap_or(0),
-            "messageTokens": fh.meta.last_context_tokens,
-        }
-    });
-    ExtMethodResult::success(payload)
+    let context_total = fh.endpoint.context_window.unwrap_or(0);
+    let mut context = ContextInfo::from_notification(fh.meta.last_context_tokens, context_total);
+    context.auto_compact_threshold_percent = 0; // Auto-compaction disabled in FreeHand mode
+
+    let info_resp = SessionInfoResponse {
+        session_id: fh.session_id.clone(),
+        cwd: fh.cwd.to_string_lossy().to_string(),
+        data: SessionInfoData {
+            agent_name: Some("freehand".to_string()),
+            model: Some(fh.endpoint.model.clone()),
+            model_display_name: Some(fh.endpoint.model.clone()),
+            resolved_model_id: Some(fh.endpoint.model.clone()),
+            model_fingerprint: None,
+            show_model_fingerprint: false,
+            api_backend: Some("responses".to_string()),
+            conversation_id: None,
+            turns: fh.meta.turn,
+            turn_index: fh.meta.turn,
+            context,
+        },
+    };
+    ExtMethodResult::success(info_resp)
         .to_ext_response()
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
@@ -653,30 +704,17 @@ async fn handle_ext_session_usage(
         .map(str::to_owned)
         .or_else(|| agent.freehand_host.first_session_id());
 
-    let (input_tokens, output_tokens, total_tokens, num_turns) = match sid_str
+    let usage = match sid_str
         .and_then(|s| agent.freehand_host.get_session(&acp::SessionId::new(s)))
     {
         Some(handle) => {
             let fh = handle.lock().await;
-            (
-                fh.meta.input_tokens,
-                fh.meta.output_tokens,
-                fh.meta.input_tokens + fh.meta.output_tokens,
-                fh.meta.turn,
-            )
+            build_prompt_usage(&fh)
         }
-        None => (0, 0, 0, 0),
+        None => PromptUsage::default(),
     };
 
-    crate::extensions::to_raw_response(&json!({
-        "input_tokens": input_tokens,
-        "cache_read_input_tokens": 0,
-        "cache_creation_input_tokens": 0,
-        "output_tokens": output_tokens,
-        "reasoning_tokens": 0,
-        "total_tokens": total_tokens,
-        "num_turns": num_turns,
-    }))
+    crate::extensions::to_raw_response(&SessionUsageResponse { usage })
 }
 
 async fn handle_ext_session_close(
@@ -696,7 +734,10 @@ async fn handle_ext_session_close(
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))
 }
 
-async fn handle_ext_session_rename(args: &acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
+async fn handle_ext_session_rename(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
     let params: Value = serde_json::from_str(args.params.get())
         .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
     let sid = params
@@ -704,13 +745,49 @@ async fn handle_ext_session_rename(args: &acp::ExtRequest) -> Result<acp::ExtRes
         .or_else(|| params.get("session_id"))
         .and_then(Value::as_str)
         .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
+    let reset_to_auto = params
+        .get("resetToAuto")
+        .or_else(|| params.get("reset_to_auto"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dir = find_session(sid, None)
+        .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
+    let session_id = acp::SessionId::new(sid.to_string());
+
+    if reset_to_auto {
+        clear_title(&dir).map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+        let notif = crate::extensions::notification::SessionNotification {
+            session_id: session_id.clone(),
+            update: crate::extensions::notification::SessionUpdate::SessionSummaryGenerated {
+                session_summary: String::new(),
+            },
+            meta: Some(crate::extensions::notification::title_is_unpinned_meta()),
+        };
+        if let Ok(raw) = serde_json::value::to_raw_value(&notif) {
+            let ext = acp::ExtNotification::new("x.ai/session_notification", raw.into());
+            let _ = agent.gateway.ext_notification(ext).await;
+        }
+        return crate::extensions::to_raw_response(&json!({
+            "sessionId": sid,
+            "title": "",
+            "resetToAuto": true,
+        }));
+    }
+
     let title = params
         .get("title")
         .and_then(Value::as_str)
         .ok_or_else(|| acp::Error::invalid_params().data("title required"))?;
-    let dir = find_session(sid, None)
-        .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
     set_title(&dir, title).map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let (notif, _info_update) = crate::session::summary::session_title_notifications(
+        session_id,
+        title,
+        crate::session::summary::SessionTitleNotificationKind::Manual,
+    );
+    if let Ok(raw) = serde_json::value::to_raw_value(&notif) {
+        let ext = acp::ExtNotification::new("x.ai/session_notification", raw.into());
+        let _ = agent.gateway.ext_notification(ext).await;
+    }
     crate::extensions::to_raw_response(&json!({
         "sessionId": sid,
         "title": title,
@@ -847,27 +924,33 @@ async fn handle_ext_rewind_execute(
         .map(|n| n as usize)
         .ok_or_else(|| acp::Error::invalid_params().data("targetPromptIndex required"))?;
 
+    let mode: RewindMode = params
+        .get("mode")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(RewindMode::All);
+
     let handle = agent
         .freehand_host
         .get_session(&acp::SessionId::new(sid))
         .ok_or_else(|| acp::Error::resource_not_found(Some("FreeHand session not found".into())))?;
     let mut fh = handle.lock().await;
-    let prompt_text = read_messages(&fh.session_dir)
-        .get(target_idx)
-        .and_then(|m| m.text.clone());
+    let prompt_text = if matches!(mode, RewindMode::All | RewindMode::ConversationOnly) {
+        read_messages(&fh.session_dir)
+            .get(target_idx)
+            .and_then(|m| m.text.clone())
+    } else {
+        None
+    };
     // Groklet rewind uses 0-based prompt_index; snapshots.rewind_to uses 1-based index.
     let summary = fh
-        .rewind(Some(target_idx + 1))
+        .rewind_with_mode(Some(target_idx + 1), mode)
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
 
     let resp = RewindResponse {
         success: true,
         target_prompt_index: target_idx,
-        mode: RewindMode::All,
-        reverted_files: vec![format!(
-            "{} restored, {} removed",
-            summary.restored_files, summary.removed_files
-        )],
+        mode,
+        reverted_files: summary.reverted_paths,
         clean_files: Vec::new(),
         conflicts: Vec::new(),
         prompt_text,

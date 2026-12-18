@@ -268,6 +268,22 @@ pub fn render_prompt(session_dir: &Path, interactive: bool) -> String {
     prompt
 }
 
+/// Validate that a session ID is a single safe directory name (no `/`, `\`, `..`, `.`, or control chars).
+pub fn validate_session_id(raw: &str) -> Result<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("session id must not be empty");
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        bail!("invalid session id '{trimmed}': contains path separator or control characters");
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(trimmed),
+        _ => bail!("invalid session id '{trimmed}': must be a single path component"),
+    }
+}
+
 /// Create a new flat FreeHand session directory under `root`.
 pub fn create_session_in(
     root: &Path,
@@ -277,7 +293,7 @@ pub fn create_session_in(
     explicit_id: Option<&str>,
 ) -> Result<PathBuf> {
     let sid = match explicit_id {
-        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        Some(id) if !id.trim().is_empty() => validate_session_id(id)?.to_string(),
         _ => {
             let ts = Utc::now().format("%Y%m%d-%H%M%S");
             let hex = Uuid::new_v4().simple().to_string();
@@ -420,6 +436,14 @@ pub fn set_title(session_dir: &Path, title: &str) -> Result<()> {
     }
     let mut manifest = read_manifest(session_dir)?;
     manifest.title = Some(clean);
+    atomic_write_json(&session_dir.join("session.json"), &manifest)?;
+    Ok(())
+}
+
+/// Clear a manually pinned title so the session reverts to its auto-derived title (`/rename --auto`).
+pub fn clear_title(session_dir: &Path) -> Result<()> {
+    let mut manifest = read_manifest(session_dir)?;
+    manifest.title = None;
     atomic_write_json(&session_dir.join("session.json"), &manifest)?;
     Ok(())
 }
@@ -572,9 +596,11 @@ pub fn find_session_in(root: &Path, query: &str, cwd_hint: Option<&Path>) -> Res
     if q.is_empty() {
         bail!("session identifier must not be empty");
     }
-    let exact = root.join(q);
-    if exact.is_dir() && exact.join("session.json").exists() {
-        return Ok(exact);
+    if let Ok(safe_id) = validate_session_id(q) {
+        let exact = root.join(safe_id);
+        if exact.is_dir() && exact.join("session.json").exists() {
+            return Ok(exact);
+        }
     }
 
     let all = list_sessions_in(root, None, true, 0);

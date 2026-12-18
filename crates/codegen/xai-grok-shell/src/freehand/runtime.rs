@@ -619,22 +619,63 @@ impl FreehandAgent {
     /// Rewind workspace files (via external `git` snapshots) AND conversation transcript
     /// back to user message `target_user_index` (1-indexed; `None` = latest checkpoint).
     pub fn rewind(&mut self, target_user_index: Option<usize>) -> Result<RewindSummary> {
+        self.rewind_with_mode(target_user_index, crate::session::RewindMode::All)
+    }
+
+    /// Rewind obeying `RewindMode`:
+    /// - `All`: restore both workspace files and conversation transcript
+    /// - `ConversationOnly`: truncate `transcript.json` & `messages.json` only; leave files untouched
+    /// - `FilesOnly`: restore workspace files via `snapshots.git` only; leave transcript untouched
+    pub fn rewind_with_mode(
+        &mut self,
+        target_user_index: Option<usize>,
+        mode: crate::session::RewindMode,
+    ) -> Result<RewindSummary> {
         let _lock = try_lock_session(&self.session_dir)?;
-        let summary = self.snapshots.rewind_to(target_user_index)?;
+        let do_files = matches!(
+            mode,
+            crate::session::RewindMode::All | crate::session::RewindMode::FilesOnly
+        );
+        let do_conv = matches!(
+            mode,
+            crate::session::RewindMode::All | crate::session::RewindMode::ConversationOnly
+        );
+
+        let summary = if do_files {
+            self.snapshots.rewind_to(target_user_index)?
+        } else {
+            let msgs = read_messages(&self.session_dir);
+            let target_1 = match target_user_index {
+                Some(idx) if idx >= 1 => idx,
+                _ => msgs.len().max(1),
+            };
+            RewindSummary {
+                target_commit: String::new(),
+                target_user_index: target_1,
+                restored_files: 0,
+                removed_files: 0,
+                reverted_paths: Vec::new(),
+            }
+        };
+
         let keep_users = summary.target_user_index.saturating_sub(1);
-        self.items = truncate_items_to_user_count(&self.items, keep_users);
-        let mut msgs = read_messages(&self.session_dir);
-        msgs.truncate(keep_users);
-        atomic_write_json(&self.session_dir.join("messages.json"), &msgs)?;
-        self.edited_pending = false;
-        self.save_transcript(true)?;
-        self.save_meta()?;
+        if do_conv {
+            self.items = truncate_items_to_user_count(&self.items, keep_users);
+            let mut msgs = read_messages(&self.session_dir);
+            msgs.truncate(keep_users);
+            atomic_write_json(&self.session_dir.join("messages.json"), &msgs)?;
+            self.edited_pending = false;
+            self.save_transcript(true)?;
+            self.save_meta()?;
+        }
+
         let _ = append_journal_event(
             &self.session_dir,
             &json!({
                 "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
                 "turn": self.meta.turn,
                 "kind": "rewind",
+                "mode": format!("{mode:?}"),
                 "users": keep_users,
                 "commit": summary.target_commit,
                 "restored_files": summary.restored_files,
@@ -762,9 +803,11 @@ impl FreehandAgent {
             return Ok(parsed);
         }
 
-        // Parse Server-Sent Events (SSE) stream for OpenAI Responses API
+        // Parse Server-Sent Events (SSE) stream for OpenAI Responses API.
+        // Buffer raw bytes until `b'\n'` so multi-byte UTF-8 sequences split across
+        // TCP chunks are never corrupted into U+FFFD.
         let mut byte_stream = resp.bytes_stream();
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let mut streamed_text = String::new();
         let mut completed_response: Option<Value> = None;
         let mut fallback_items: Vec<Value> = Vec::new();
@@ -776,9 +819,10 @@ impl FreehandAgent {
             c = byte_stream.next() => c,
         } {
             let bytes = chunk.map_err(|e| ApiCallError::Transport(e.into()))?;
-            buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(idx) = buf.find('\n') {
-                let line = buf.drain(..=idx).collect::<String>();
+            buf.extend_from_slice(&bytes);
+            while let Some(idx) = buf.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = buf.drain(..=idx).collect();
+                let line = String::from_utf8_lossy(&line_bytes);
                 let trimmed = line.trim();
                 let Some(data) = trimmed.strip_prefix("data:") else {
                     continue;

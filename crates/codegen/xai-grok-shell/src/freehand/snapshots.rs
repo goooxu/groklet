@@ -63,6 +63,7 @@ pub struct RewindSummary {
     pub target_user_index: usize,
     pub restored_files: usize,
     pub removed_files: usize,
+    pub reverted_paths: Vec<String>,
 }
 
 pub struct WorkspaceSnapshots {
@@ -414,9 +415,11 @@ impl WorkspaceSnapshots {
             }
 
             if !to_restore.is_empty() {
+                let literal_paths: Vec<String> =
+                    to_restore.iter().map(|p| format!(":(literal){p}")).collect();
                 let mut args: Vec<&str> = vec!["checkout", &target.commit, "--"];
-                for p in &to_restore {
-                    args.push(p.as_str());
+                for lp in &literal_paths {
+                    args.push(lp.as_str());
                 }
                 let co = self.run_git(&args)?;
                 if !co.status.success() {
@@ -436,6 +439,9 @@ impl WorkspaceSnapshots {
                 }
             }
 
+            let mut reverted_paths: Vec<String> = to_restore.iter().cloned().collect();
+            reverted_paths.extend(to_remove.iter().cloned());
+
             // Upstream `restore_to` drops checkpoints from `pos` onward (`entries[:at]`).
             let kept = checkpoints.get(..pos).unwrap_or_default();
             let _ = self.save_checkpoints(kept);
@@ -445,6 +451,7 @@ impl WorkspaceSnapshots {
                 target_user_index: pos + 1,
                 restored_files: to_restore.len(),
                 removed_files: removed,
+                reverted_paths,
             })
         })
     }

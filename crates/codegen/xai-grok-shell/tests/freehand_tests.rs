@@ -14,9 +14,10 @@ use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent};
 use xai_grok_shell::freehand::snapshots::WorkspaceSnapshots;
 use xai_grok_shell::freehand::store::{
     TRASHED_AT_FILE, UserMessageRecord, append_user_message_record, atomic_write_json,
-    create_session_in, export_markdown, find_session_in, fork_session_in, list_sessions_in,
-    parse_transcript_items, purge_session_in, read_manifest, read_transcript_items,
-    restore_session_in, set_title, trash_session_in, try_lock_session,
+    clear_title, create_session_in, export_markdown, find_session_in, fork_session_in,
+    list_sessions_in, parse_transcript_items, purge_session_in, read_manifest,
+    read_transcript_items, restore_session_in, session_summary, set_title, trash_session_in,
+    try_lock_session, validate_session_id,
 };
 
 fn sample_endpoint() -> FreehandEndpointConfig {
@@ -433,4 +434,122 @@ fn compaction_never_splits_tool_call_pair() {
         .and_then(|v| v.as_str())
         .unwrap();
     assert!(first_text.starts_with(SUMMARY_PREFIX));
+}
+
+#[test]
+fn session_id_path_traversal_rejected() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    for bad in ["..", ".", "../escape", "a/b", "a\\b", "bad\nid"] {
+        assert!(validate_session_id(bad).is_err(), "expected rejection for {bad:?}");
+        assert!(
+            create_session_in(&root, &cwd, &sample_endpoint(), true, Some(bad)).is_err(),
+            "create_session_in must reject {bad:?}"
+        );
+    }
+
+    // Even if a sibling directory has session.json, `../sibling` must NOT resolve through find_session_in
+    let sibling = tmp.path().join("sibling");
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(
+        sibling.join("session.json"),
+        r#"{"id":"sibling","cwd":"/tmp","created":"2026-12-18T00:00:00+0000"}"#,
+    )
+    .unwrap();
+    assert!(find_session_in(&root, "../sibling", None).is_err());
+}
+
+#[test]
+fn rewind_modes_conversation_only_and_files_only() {
+    let has_git = Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_git {
+        return;
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let workdir = tmp.path().join("workspace");
+    let store_root = tmp.path().join("snapshots");
+    fs::create_dir_all(&workdir).unwrap();
+    fs::write(workdir.join("code.rs"), "fn main() { /* v1 */ }\n").unwrap();
+
+    let dir = create_session_in(&root, &workdir, &sample_endpoint(), true, Some("20261218-060000-rwmode"))
+        .unwrap();
+    // Point WorkspaceSnapshots at our temp store by putting a session-local snapshots.git
+    let own_git = dir.join("snapshots.git");
+    let init = Command::new("git")
+        .args(["init", "--bare", "--quiet"])
+        .arg(&own_git)
+        .status()
+        .unwrap();
+    assert!(init.success());
+
+    let snaps = WorkspaceSnapshots::with_store_root(&dir, &workdir, &store_root);
+    let cp1 = snaps.checkpoint("first ask").unwrap().unwrap();
+    append_user_message_record(&dir, "first ask", 0, Some(cp1.commit.clone())).unwrap();
+
+    let mut agent = FreehandAgent::open(dir.clone(), sample_endpoint()).unwrap();
+    agent.items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "first ask"}]}),
+        json!({"role": "assistant", "content": "done"}),
+    ];
+    agent.save_transcript(true).unwrap();
+
+    // Edit workspace file after checkpoint 1
+    fs::write(workdir.join("code.rs"), "fn main() { /* v2-good */ }\n").unwrap();
+
+    // 1) ConversationOnly: must truncate transcript to 0 items AND keep v2-good on disk!
+    agent
+        .rewind_with_mode(Some(1), xai_grok_shell::session::RewindMode::ConversationOnly)
+        .unwrap();
+    assert_eq!(read_transcript_items(&dir).unwrap().len(), 0);
+    assert_eq!(
+        fs::read_to_string(workdir.join("code.rs")).unwrap(),
+        "fn main() { /* v2-good */ }\n"
+    );
+
+    // 2) Restore transcript items, then run FilesOnly: must revert file to v1 AND keep transcript intact!
+    agent.items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "keep this chat"}]}),
+        json!({"role": "assistant", "content": "kept reply"}),
+    ];
+    agent.save_transcript(true).unwrap();
+
+    let file_summary = agent
+        .rewind_with_mode(Some(1), xai_grok_shell::session::RewindMode::FilesOnly)
+        .unwrap();
+    assert_eq!(file_summary.restored_files, 1);
+    assert_eq!(
+        fs::read_to_string(workdir.join("code.rs")).unwrap(),
+        "fn main() { /* v1 */ }\n"
+    );
+    assert_eq!(read_transcript_items(&dir).unwrap().len(), 2);
+}
+
+#[test]
+fn clear_title_resets_manual_pin() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let dir = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-060100-title1"))
+        .unwrap();
+    append_user_message_record(&dir, "Auto derived title from ask", 0, None).unwrap();
+
+    set_title(&dir, "Manual Pin").unwrap();
+    assert_eq!(session_summary(&dir).unwrap().title, "Manual Pin");
+    assert!(session_summary(&dir).unwrap().explicit_title);
+
+    clear_title(&dir).unwrap();
+    let after = session_summary(&dir).unwrap();
+    assert_eq!(after.title, "Auto derived title from ask");
+    assert!(!after.explicit_title);
 }
