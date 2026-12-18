@@ -1,6 +1,12 @@
+<div align="center">
+
+<img src="assets/icon.svg" alt="Groklet icon" width="96" height="96">
+
 # Groklet (`groklet`)
 
 **Groklet** is a lightweight, pure-local terminal AI coding agent stripped down from [`xai-org/grok-build`](https://github.com/xai-org/grok-build).
+
+</div>
 
 ## Design
 
