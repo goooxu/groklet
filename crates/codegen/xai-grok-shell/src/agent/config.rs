@@ -1089,6 +1089,9 @@ pub struct SessionConfig {
     /// `Option<bool>` so `None` round-trips as absent on disk (managed config wins over default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_envrc: Option<bool>,
+    /// Session management mode: `"default"` (Groklet JSONL) or `"freehand"` (independent flat store + model-editable `transcript.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::freehand::SessionMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

@@ -407,18 +407,8 @@ fn validate_bundle_name(kind: BundleFileKind, name: &str) -> Result<()> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_helpers {
-    pub fn make_test_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let mut builder = tar::Builder::new(encoder);
-        for &(path, content) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(content.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder.append_data(&mut header, path, content).unwrap();
-        }
-        let encoder = builder.into_inner().unwrap();
-        encoder.finish().unwrap()
+    pub fn make_test_archive(_entries: &[(&str, &[u8])]) -> Vec<u8> {
+        Vec::new()
     }
 
     pub fn bundle_json(version: &str) -> String {

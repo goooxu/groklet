@@ -792,6 +792,26 @@ async fn most_recent_session_id(
     cwd: &str,
     selection: RecentSessionSelection,
 ) -> anyhow::Result<(String, Option<String>)> {
+    if xai_grok_shell::freehand::effective_session_mode_fast(None)
+        == xai_grok_shell::freehand::SessionMode::Freehand
+    {
+        let recent = xai_grok_shell::freehand::store::list_sessions(
+            Some(std::path::Path::new(cwd)),
+            1,
+        );
+        let first = recent.first().ok_or_else(|| {
+            anyhow::anyhow!(
+                "No FreeHand session found for current directory. \
+                 Use 'groklet --session-mode freehand' to start a new session."
+            )
+        })?;
+        let title = if first.title.trim().is_empty() {
+            None
+        } else {
+            Some(first.title.clone())
+        };
+        return Ok((first.id.clone(), title));
+    }
     let summaries = xai_grok_shell::session::persistence::list_summaries(Some(cwd)).await?;
     let first = summaries
         .iter()

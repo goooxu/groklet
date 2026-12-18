@@ -667,6 +667,8 @@ pub struct MvpAgent {
     pub(crate) activity: crate::agent::activity::AgentActivity,
     /// LEADER-SAFE(per-session).
     session_registry: SessionRegistry,
+    /// Resident FreeHand sessions when `[session] mode = "freehand"` / `--session-mode freehand`.
+    pub(crate) freehand_host: crate::freehand::acp_bridge::FreehandSessionHost,
     /// `(title, last_turn_summary)` per resident session id, refreshed each `build_roster`.
     /// Lets the synchronous roster deltas reuse both instead of emitting empty ones; `resident_roster_entry` can't read disk.
     resident_roster_titles: RefCell<RosterDisplayCache>,

@@ -121,6 +121,14 @@ fn resolve_switch_window(
         })?;
     Ok(SwitchContextWindow::Set(Some(window)))
 }
+impl MvpAgent {
+    pub(crate) fn is_freehand_mode(&self) -> bool {
+        let cfg = self.cfg.borrow();
+        crate::freehand::resolve_session_mode(cfg.session.mode, &cfg)
+            == crate::freehand::SessionMode::Freehand
+    }
+}
+
 #[async_trait::async_trait(?Send)]
 impl acp::Agent for MvpAgent {
     /// The response meta carries `model_state` so the client can display the available models and the default model. SINGLE-CALL INVARIANT: this method is the sole writer of `self.auth_method_id` during initialization.
@@ -990,6 +998,9 @@ impl acp::Agent for MvpAgent {
         &self,
         arguments: acp::NewSessionRequest,
     ) -> Result<acp::NewSessionResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_new_session(self, arguments).await;
+        }
         let span = tracing::info_span!("agent.new_session");
         if let Some(meta) = arguments.meta.as_ref() {
             xai_grok_otel::link_span_to_meta(
@@ -1003,24 +1014,37 @@ impl acp::Agent for MvpAgent {
         &self,
         arguments: acp::LoadSessionRequest,
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_load_session(self, arguments).await;
+        }
         self.load_session_inner(arguments).await
     }
     async fn list_sessions(
         &self,
         args: acp::ListSessionsRequest,
     ) -> Result<acp::ListSessionsResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_list_sessions(args).await;
+        }
         crate::agent::handlers::session::handle_list_sessions(self, args).await
     }
     async fn resume_session(
         &self,
         args: acp::ResumeSessionRequest,
     ) -> Result<acp::ResumeSessionResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_resume_session(self, args).await;
+        }
         self.resume_session_inner(args).await
     }
     async fn close_session(
         &self,
         args: acp::CloseSessionRequest,
     ) -> Result<acp::CloseSessionResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            self.freehand_host.remove_session(&args.session_id);
+            return Ok(acp::CloseSessionResponse::new());
+        }
         self.close_session_inner(args).await
     }
     #[tracing::instrument(
@@ -1033,6 +1057,9 @@ impl acp::Agent for MvpAgent {
         &self,
         mut arguments: acp::PromptRequest,
     ) -> Result<acp::PromptResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_prompt(self, arguments).await;
+        }
         use crate::session::plan_mode::PromptMode;
         if let Some(meta) = arguments.meta.as_ref() {
             xai_grok_otel::link_current_span_to_meta(
@@ -1876,6 +1903,10 @@ impl acp::Agent for MvpAgent {
         }
     }
     async fn cancel(&self, args: acp::CancelNotification) -> Result<(), acp::Error> {
+        if self.is_freehand_mode() {
+            self.freehand_host.cancel_session(&args.session_id);
+            return Ok(());
+        }
         tracing::info!("Received cancel request {args:?}");
         let handle = self.session_handle_waiting_for_load(&args.session_id).await;
         let cancel_trigger = args
@@ -1967,12 +1998,18 @@ impl acp::Agent for MvpAgent {
         &self,
         args: acp::SetSessionModelRequest,
     ) -> Result<acp::SetSessionModelResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_set_model(self, args).await;
+        }
         self.set_model_gated(args).await
     }
     async fn set_session_config_option(
         &self,
         args: acp::SetSessionConfigOptionRequest,
     ) -> Result<acp::SetSessionConfigOptionResponse, acp::Error> {
+        if self.is_freehand_mode() {
+            return crate::freehand::acp_bridge::handle_set_config_option(self, args).await;
+        }
         crate::agent::handlers::config_option::apply(self, args).await
     }
     #[tracing::instrument(
@@ -1984,6 +2021,12 @@ impl acp::Agent for MvpAgent {
         &self,
         args: acp::ExtRequest,
     ) -> Result<acp::ExtResponse, acp::Error> {
+        if self.is_freehand_mode()
+            && let Some(res) =
+                crate::freehand::acp_bridge::try_handle_ext_method(self, &args).await
+        {
+            return res;
+        }
         let request_meta = serde_json::from_str::<serde_json::Value>(args.params.get())
             .ok()
             .and_then(|v| v.get("_meta").cloned());

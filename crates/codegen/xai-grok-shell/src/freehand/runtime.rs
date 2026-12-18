@@ -1,0 +1,1291 @@
+//! Authentic FreeHand Bitter-Lesson runtime in pure Rust:
+//! - Minimal ~200-word prompt (`prompt.md`) + single `bash` tool
+//! - Model-editable `transcript.json` with SHA-256 change detection (between turns & mid-turn)
+//! - Automatic rollback to `.state/transcript.last_good.json` on invalid JSON or API HTTP 400 rejection
+//! - Per-turn context/token/elapsed meter (`[harness] turn N | context ...`)
+//! - No auto-compaction (opt-in manual `/compact` only)
+//! - External `git` workspace snapshots before each user turn (`/rewind`)
+//! - OpenAI Responses API client with SSE streaming + automatic non-streaming fallback + keyless custom endpoints
+
+use crate::freehand::FreehandEndpointConfig;
+use crate::freehand::compaction::{
+    COMPACTION_SYSTEM_PROMPT, DEFAULT_KEEP_RECENT_TOKENS, assemble_compacted_items,
+    build_compaction_user_prompt, estimate_items_tokens, prepare_compaction,
+};
+use crate::freehand::snapshots::{RewindSummary, WorkspaceSnapshots};
+use crate::freehand::store::{
+    SessionMeta, append_journal_event, append_user_message_record, atomic_write_bytes,
+    atomic_write_json, extract_item_text, parse_transcript_items, read_manifest, read_messages,
+    read_meta, read_transcript_items, sha256_hex, truncate_items_to_user_count, try_lock_session,
+};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::process::Command as TokioCommand;
+use tokio_util::sync::CancellationToken;
+
+const MAX_INLINE_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
+const DEFAULT_MAX_TOOL_ROUNDS_PER_TURN: usize = 64;
+
+/// Live events emitted to interactive or headless callers during a FreeHand turn.
+#[derive(Debug, Clone)]
+pub enum FreehandEvent {
+    TextDelta(String),
+    TextComplete(String),
+    ToolCall {
+        call_id: String,
+        command: String,
+    },
+    ToolResult {
+        call_id: String,
+        exit_code: i32,
+        output_preview: String,
+    },
+    HarnessNote(String),
+    Meter(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub session_id: String,
+    pub reply: String,
+    pub turns_total: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub last_context_tokens: u64,
+    pub transcript_edits: u64,
+}
+
+#[derive(Debug)]
+struct ApiResponse {
+    output_items: Vec<Value>,
+    assistant_text: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    total_tokens: u64,
+    incomplete_details: Option<Value>,
+}
+
+#[derive(Debug)]
+enum ApiCallError {
+    Http { status: u16, body: String },
+    Transport(anyhow::Error),
+}
+
+impl ApiCallError {
+    fn is_bad_request(&self) -> bool {
+        matches!(self, Self::Http { status: 400 | 422, .. })
+    }
+
+    fn is_streaming_disabled(&self) -> bool {
+        matches!(
+            self,
+            Self::Http { status: 400, body }
+                if body.to_ascii_lowercase().contains("streaming is disabled")
+                    || body.to_ascii_lowercase().contains("stream is not supported")
+        )
+    }
+
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Http { status, body } => {
+                anyhow::anyhow!("Responses API error (HTTP {status}): {body}")
+            }
+            Self::Transport(err) => err,
+        }
+    }
+}
+
+pub struct FreehandAgent {
+    pub session_dir: PathBuf,
+    pub session_id: String,
+    pub cwd: PathBuf,
+    pub endpoint: FreehandEndpointConfig,
+    pub prompt: String,
+    pub items: Vec<Value>,
+    pub meta: SessionMeta,
+    transcript_sha: String,
+    saved_len: usize,
+    saved_bytes: usize,
+    edited_pending: bool,
+    pending_notes: Vec<String>,
+    streaming_disabled: bool,
+    http: reqwest::Client,
+    started_at: Instant,
+    snapshots: WorkspaceSnapshots,
+}
+
+impl FreehandAgent {
+    /// Open an existing FreeHand session directory and load its persisted transcript & state.
+    pub fn open(session_dir: PathBuf, endpoint: FreehandEndpointConfig) -> Result<Self> {
+        let manifest = read_manifest(&session_dir)?;
+        let cwd = PathBuf::from(&manifest.cwd);
+        let prompt = fs::read_to_string(session_dir.join("prompt.md"))
+            .unwrap_or_else(|_| crate::freehand::store::render_prompt(&session_dir, manifest.interactive));
+        let mut meta = read_meta(&session_dir);
+        if meta.t0 <= 0.0 {
+            meta.t0 = Utc::now().timestamp_millis() as f64 / 1000.0;
+        }
+        let edited_pending = meta.transcript_edit_pending;
+
+        let transcript_path = session_dir.join("transcript.json");
+        let (items, transcript_sha, saved_bytes) = if transcript_path.is_file() {
+            let raw = fs::read(&transcript_path)?;
+            let raw_str = String::from_utf8_lossy(&raw);
+            match parse_transcript_items(&raw_str) {
+                Ok(parsed) => (parsed, sha256_hex(&raw), raw.len()),
+                Err(_) => {
+                    let last_good = session_dir
+                        .join(".state")
+                        .join("transcript.last_good.json");
+                    if last_good.is_file() {
+                        let fallback_raw = fs::read_to_string(&last_good)?;
+                        let parsed = parse_transcript_items(&fallback_raw).unwrap_or_default();
+                        (parsed, String::new(), 0)
+                    } else {
+                        (Vec::new(), String::new(), 0)
+                    }
+                }
+            }
+        } else {
+            (Vec::new(), String::new(), 0)
+        };
+        let saved_len = items.len();
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .context("failed constructing HTTP client")?;
+
+        let snapshots = WorkspaceSnapshots::new(&session_dir, &cwd);
+
+        Ok(Self {
+            session_id: manifest.id,
+            cwd,
+            endpoint,
+            prompt,
+            items,
+            meta,
+            transcript_sha,
+            saved_len,
+            saved_bytes,
+            edited_pending,
+            pending_notes: Vec::new(),
+            streaming_disabled: false,
+            http,
+            started_at: Instant::now(),
+            snapshots,
+            session_dir,
+        })
+    }
+
+    pub fn transcript_path(&self) -> PathBuf {
+        self.session_dir.join("transcript.json")
+    }
+
+    pub fn last_good_path(&self) -> PathBuf {
+        self.session_dir
+            .join(".state")
+            .join("transcript.last_good.json")
+    }
+
+    pub fn snapshots_disabled_reason(&self) -> Option<&str> {
+        self.snapshots.disabled_reason()
+    }
+
+    /// Atomically write `transcript.json`. Promotes to `.state/transcript.last_good.json`
+    /// ONLY when `good && !self.edited_pending`.
+    pub fn save_transcript(&mut self, good: bool) -> Result<()> {
+        self.meta.transcript_edit_pending = self.edited_pending;
+        let payload = json!({ "items": self.items });
+        let raw = atomic_write_json(&self.transcript_path(), &payload)?;
+        self.saved_bytes = raw.len();
+        self.transcript_sha = sha256_hex(&raw);
+        self.saved_len = self.items.len();
+        self.meta.transcript_sha = self.transcript_sha.clone();
+        if good && !self.edited_pending {
+            atomic_write_bytes(&self.last_good_path(), &raw)?;
+        }
+        Ok(())
+    }
+
+    /// Total elapsed seconds since session start (`meta.t0`), preserved across resumes.
+    fn elapsed_secs(&self) -> f64 {
+        let now = Utc::now().timestamp_millis() as f64 / 1000.0;
+        if self.meta.t0 > 0.0 {
+            (now - self.meta.t0).max(0.0)
+        } else {
+            self.started_at.elapsed().as_secs_f64()
+        }
+    }
+
+    pub fn save_meta(&mut self) -> Result<()> {
+        self.meta.elapsed_s = (self.elapsed_secs() * 10.0).round() / 10.0;
+        atomic_write_json(&self.session_dir.join(".state").join("meta.json"), &self.meta)?;
+        Ok(())
+    }
+
+    /// Detect whether the model or user modified `transcript.json` since our last save.
+    /// Preserves any in-flight tail items appended after `saved_len` (mid-turn bash edits).
+    pub fn load_transcript_if_edited(
+        &mut self,
+        when: &str,
+        on_event: &mut impl FnMut(FreehandEvent),
+    ) {
+        let path = self.transcript_path();
+        let Ok(raw) = fs::read(&path) else {
+            return;
+        };
+        let disk_sha = sha256_hex(&raw);
+        if disk_sha == self.transcript_sha {
+            return;
+        }
+
+        let tail = self
+            .items
+            .get(self.saved_len..)
+            .unwrap_or_default()
+            .to_vec();
+        let raw_str = String::from_utf8_lossy(&raw);
+        let parsed = match parse_transcript_items(&raw_str) {
+            Ok(v) => v,
+            Err(err) => {
+                let note = format!(
+                    "[harness] transcript.json was edited but could not be loaded ({err}); the previous transcript is used."
+                );
+                self.pending_notes.push(note.clone());
+                on_event(FreehandEvent::HarnessNote(note));
+                self.transcript_sha = disk_sha;
+                return;
+            }
+        };
+
+        let before = self.saved_len;
+        let after = parsed.len();
+        let tail_len = tail.len();
+
+        let mut merged = parsed;
+        merged.extend(tail);
+        self.items = merged;
+        self.transcript_sha = disk_sha;
+        self.edited_pending = true;
+        self.meta.transcript_edits += 1;
+
+        let kept_suffix = if tail_len > 0 {
+            format!("; the {tail_len} item(s) of the current turn were appended after them")
+        } else {
+            String::new()
+        };
+        let note = format!(
+            "[harness] loaded your edited transcript.json ({before} -> {after} items{kept_suffix})."
+        );
+        self.pending_notes.push(note.clone());
+        on_event(FreehandEvent::HarnessNote(note));
+
+        let _ = append_journal_event(
+            &self.session_dir,
+            &json!({
+                "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                "turn": self.meta.turn,
+                "kind": "transcript_edit",
+                "when": when,
+                "items_before": before,
+                "items_after": after,
+                "tail": tail_len,
+                "bytes_before": self.saved_bytes,
+                "bytes_after": raw.len(),
+            }),
+        );
+    }
+
+    fn flush_pending_notes(&mut self) {
+        if self.pending_notes.is_empty() {
+            return;
+        }
+        let combined = self.pending_notes.join("\n");
+        self.pending_notes.clear();
+        self.items.push(user_text_item(&combined));
+    }
+
+    fn format_meter(&self) -> String {
+        let used = if self.meta.last_context_tokens > 0 {
+            self.meta.last_context_tokens
+        } else {
+            estimate_items_tokens(&self.items) as u64
+        };
+        let window_part = match self.endpoint.context_window {
+            Some(w) if w > 0 => {
+                let pct = (used as f64 / w as f64 * 100.0).min(999.9);
+                format!("/{w} ({pct:.0}%)")
+            }
+            _ => String::new(),
+        };
+        let elapsed = self.elapsed_secs();
+        format!(
+            "[harness] turn {} | context {}{} tokens | total in {} out {} | elapsed {:.1}s",
+            self.meta.turn,
+            used,
+            window_part,
+            self.meta.input_tokens,
+            self.meta.output_tokens,
+            elapsed
+        )
+    }
+
+    /// Execute one full interactive/headless user turn (model <-> bash tool loop until
+    /// the model replies without a tool call or hits `max_rounds`).
+    pub async fn run_user_turn(
+        &mut self,
+        user_input: &str,
+        max_rounds: Option<usize>,
+        cancel: CancellationToken,
+        mut on_event: impl FnMut(FreehandEvent),
+    ) -> Result<TurnOutcome> {
+        let _lock = try_lock_session(&self.session_dir)?;
+
+        // Reload any external edits to transcript.json made between turns
+        self.load_transcript_if_edited("between turns", &mut on_event);
+
+        // Record pre-turn git workspace snapshot & upstream-compatible messages.json record
+        let items_before = self.items.len();
+        let start_commit = match self.snapshots.checkpoint(user_input) {
+            Ok(Some(entry)) => Some(entry.commit),
+            Ok(None) => None,
+            Err(err) => {
+                let note = format!("[harness] snapshot checkpoint skipped ({err})");
+                on_event(FreehandEvent::HarnessNote(note));
+                None
+            }
+        };
+        let _user_index = append_user_message_record(
+            &self.session_dir,
+            user_input,
+            items_before,
+            start_commit.clone(),
+        )?;
+
+        self.flush_pending_notes();
+        self.items.push(user_text_item(user_input));
+        let _ = append_journal_event(
+            &self.session_dir,
+            &json!({
+                "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                "turn": self.meta.turn,
+                "kind": "user",
+                "text": user_input,
+            }),
+        );
+
+        self.meta.status = "running".to_string();
+        self.save_transcript(false)?;
+        self.save_meta()?;
+
+        let max_tool_rounds = max_rounds.unwrap_or(DEFAULT_MAX_TOOL_ROUNDS_PER_TURN);
+        let mut final_reply = String::new();
+
+        for round in 0..max_tool_rounds {
+            if cancel.is_cancelled() {
+                self.pending_notes
+                    .push("[harness] the user interrupted your previous turn.".to_string());
+                break;
+            }
+
+            // Pick up any transcript.json edit right before sending the API call
+            if round > 0 {
+                self.load_transcript_if_edited("before the call", &mut on_event);
+            }
+            self.flush_pending_notes();
+
+            let current_prompt = (round == 0).then_some(user_input);
+            let resp = self
+                .call_model_with_rollback(current_prompt, &cancel, &mut on_event)
+                .await?;
+
+            // API accepted our transcript -> clear pending edit flag!
+            self.edited_pending = false;
+            self.meta.turn += 1;
+            self.meta.model_calls += 1;
+            self.meta.input_tokens += resp.input_tokens;
+            self.meta.output_tokens += resp.output_tokens;
+            self.meta.total_tokens += resp.total_tokens;
+            if resp.input_tokens > 0 {
+                self.meta.last_context_tokens = resp.input_tokens + resp.output_tokens;
+            } else {
+                self.meta.last_context_tokens = estimate_items_tokens(&self.items) as u64;
+            }
+
+            // Append native output items from the model
+            for out_item in &resp.output_items {
+                self.items.push(out_item.clone());
+            }
+
+            if !resp.assistant_text.is_empty() {
+                final_reply = resp.assistant_text.clone();
+                on_event(FreehandEvent::TextComplete(resp.assistant_text.clone()));
+                let _ = append_journal_event(
+                    &self.session_dir,
+                    &json!({
+                        "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                        "turn": self.meta.turn,
+                        "kind": "assistant",
+                        "text": resp.assistant_text,
+                    }),
+                );
+            }
+
+            if let Some(inc) = resp.incomplete_details {
+                let note = format!("[harness] the model response was cut off: {inc}");
+                self.pending_notes.push(note.clone());
+                on_event(FreehandEvent::HarnessNote(note));
+            }
+
+            // Extract function_call items
+            let tool_calls: Vec<(String, String, String)> = resp
+                .output_items
+                .iter()
+                .filter(|it| it.get("type").and_then(Value::as_str) == Some("function_call"))
+                .map(|it| {
+                    let call_id = it
+                        .get("call_id")
+                        .or_else(|| it.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("call_0")
+                        .to_string();
+                    let name = it
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("bash")
+                        .to_string();
+                    let arguments = it
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}")
+                        .to_string();
+                    (call_id, name, arguments)
+                })
+                .collect();
+
+            // Persist transcript BEFORE executing bash so the model sees up-to-date transcript.json
+            // AND `saved_len` marks where mid-turn tool results will attach if the model edits it!
+            let meter = self.format_meter();
+            if tool_calls.is_empty() {
+                self.items.push(user_text_item(&meter));
+                on_event(FreehandEvent::Meter(meter));
+                self.save_transcript(true)?;
+                self.save_meta()?;
+                break;
+            }
+
+            // Save clean transcript snapshot before tool calls execute
+            self.save_transcript(true)?;
+
+            for (call_id, name, args_raw) in tool_calls {
+                if cancel.is_cancelled() {
+                    self.items.push(json!({
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": "[harness] cancelled by user"
+                    }));
+                    continue;
+                }
+                let output = if name == "bash" {
+                    self.meta.tool_calls += 1;
+                    self.meta.bash_calls += 1;
+                    let parsed_args: Value =
+                        serde_json::from_str(&args_raw).unwrap_or_else(|_| json!({}));
+                    let cmd = parsed_args
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let timeout_s = parsed_args
+                        .get("timeout_s")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(self.endpoint.bash_timeout_s)
+                        .clamp(1, 3600);
+
+                    on_event(FreehandEvent::ToolCall {
+                        call_id: call_id.clone(),
+                        command: cmd.clone(),
+                    });
+                    let _ = append_journal_event(
+                        &self.session_dir,
+                        &json!({
+                            "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                            "turn": self.meta.turn,
+                            "kind": "tool_call",
+                            "call_id": call_id,
+                            "name": "bash",
+                            "command": cmd,
+                        }),
+                    );
+
+                    let (exit_code, rendered_out) = self
+                        .execute_bash(&cmd, timeout_s, &call_id, &cancel)
+                        .await;
+
+                    let preview: String = rendered_out.lines().take(8).collect::<Vec<_>>().join("\n");
+                    on_event(FreehandEvent::ToolResult {
+                        call_id: call_id.clone(),
+                        exit_code,
+                        output_preview: preview,
+                    });
+                    let _ = append_journal_event(
+                        &self.session_dir,
+                        &json!({
+                            "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                            "turn": self.meta.turn,
+                            "kind": "tool_result",
+                            "call_id": call_id,
+                            "exit_code": exit_code,
+                        }),
+                    );
+                    rendered_out
+                } else {
+                    format!("Unknown tool '{name}'. Only `bash` is available in FreeHand mode.")
+                };
+
+                self.items.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": output,
+                }));
+            }
+
+            // Detect mid-turn edits to transcript.json made by the bash tool!
+            self.load_transcript_if_edited("mid-turn after bash", &mut on_event);
+            self.pending_notes.push(meter.clone());
+            on_event(FreehandEvent::Meter(meter));
+            self.flush_pending_notes();
+            self.save_transcript(false)?;
+            self.save_meta()?;
+        }
+
+        if let Some(ref commit) = start_commit {
+            let _ = self.snapshots.finish(commit);
+        }
+        self.meta.status = "idle".to_string();
+        self.save_transcript(!self.edited_pending)?;
+        self.save_meta()?;
+
+        Ok(TurnOutcome {
+            session_id: self.session_id.clone(),
+            reply: final_reply,
+            turns_total: self.meta.turn,
+            input_tokens: self.meta.input_tokens,
+            output_tokens: self.meta.output_tokens,
+            last_context_tokens: self.meta.last_context_tokens,
+            transcript_edits: self.meta.transcript_edits,
+        })
+    }
+
+    /// Perform opt-in manual `/compact` using FreeHand's structured rolling summary.
+    pub async fn compact_now(&mut self, keep_recent_tokens: Option<usize>) -> Result<String> {
+        let _lock = try_lock_session(&self.session_dir)?;
+        let keep = keep_recent_tokens.unwrap_or(DEFAULT_KEEP_RECENT_TOKENS);
+        let Some(plan) = prepare_compaction(&self.items, keep) else {
+            bail!("not enough conversation history to compact cleanly");
+        };
+        let prompt = build_compaction_user_prompt(&plan);
+        let req_items = vec![user_text_item(&prompt)];
+        let resp = self
+            .send_responses_request(
+                COMPACTION_SYSTEM_PROMPT,
+                &req_items,
+                false,
+                &CancellationToken::new(),
+                &mut |_| {},
+            )
+            .await
+            .map_err(ApiCallError::into_anyhow)?;
+
+        let summary = resp.assistant_text.trim().to_string();
+        if summary.is_empty() {
+            bail!("compaction model returned an empty summary");
+        }
+        let before = self.items.len();
+        self.items = assemble_compacted_items(&summary, &plan.kept_recent);
+        self.edited_pending = true;
+        self.save_transcript(false)?;
+        self.save_meta()?;
+        let _ = append_journal_event(
+            &self.session_dir,
+            &json!({
+                "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                "turn": self.meta.turn,
+                "kind": "compact",
+                "items_before": before,
+                "items_after": self.items.len(),
+            }),
+        );
+        Ok(format!(
+            "Compacted transcript: {} -> {} items",
+            before,
+            self.items.len()
+        ))
+    }
+
+    /// Rewind workspace files (via external `git` snapshots) AND conversation transcript
+    /// back to user message `target_user_index` (1-indexed; `None` = latest checkpoint).
+    pub fn rewind(&mut self, target_user_index: Option<usize>) -> Result<RewindSummary> {
+        self.rewind_with_mode(target_user_index, crate::session::RewindMode::All)
+    }
+
+    /// Rewind obeying `RewindMode`:
+    /// - `All`: restore both workspace files and conversation transcript
+    /// - `ConversationOnly`: truncate `transcript.json` & `messages.json` only; leave files untouched
+    /// - `FilesOnly`: restore workspace files via `snapshots.git` only; leave transcript untouched
+    pub fn rewind_with_mode(
+        &mut self,
+        target_user_index: Option<usize>,
+        mode: crate::session::RewindMode,
+    ) -> Result<RewindSummary> {
+        let _lock = try_lock_session(&self.session_dir)?;
+        let do_files = matches!(
+            mode,
+            crate::session::RewindMode::All | crate::session::RewindMode::FilesOnly
+        );
+        let do_conv = matches!(
+            mode,
+            crate::session::RewindMode::All | crate::session::RewindMode::ConversationOnly
+        );
+
+        let msgs = read_messages(&self.session_dir);
+        let target_1 = match target_user_index {
+            Some(idx) if idx >= 1 => idx,
+            _ => msgs.len().max(1),
+        };
+        let target_commit = msgs
+            .get(target_1.saturating_sub(1))
+            .and_then(|m| m.commit.clone());
+
+        let summary = if do_files {
+            if let Some(ref sha) = target_commit {
+                self.snapshots.rewind_to_commit(sha)?
+            } else {
+                self.snapshots.rewind_to(target_user_index)?
+            }
+        } else {
+            RewindSummary {
+                target_commit: target_commit.clone().unwrap_or_default(),
+                target_user_index: target_1,
+                restored_files: 0,
+                removed_files: 0,
+                reverted_paths: Vec::new(),
+            }
+        };
+
+        let keep_users = target_1.saturating_sub(1);
+        if do_conv {
+            self.items = truncate_items_to_user_count(&self.items, keep_users);
+            let mut msgs_mut = msgs;
+            msgs_mut.truncate(keep_users);
+            atomic_write_json(&self.session_dir.join("messages.json"), &msgs_mut)?;
+            // Keep snapshots.json aligned when ConversationOnly truncates without file restore.
+            if !do_files {
+                let _ = self
+                    .snapshots
+                    .truncate_from(target_commit.as_deref(), keep_users);
+            }
+            self.edited_pending = false;
+            self.save_transcript(true)?;
+            self.save_meta()?;
+        }
+
+        let _ = append_journal_event(
+            &self.session_dir,
+            &json!({
+                "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                "turn": self.meta.turn,
+                "kind": "rewind",
+                "mode": format!("{mode:?}"),
+                "users": keep_users,
+                "commit": summary.target_commit,
+                "restored_files": summary.restored_files,
+                "removed_files": summary.removed_files,
+            }),
+        );
+        Ok(summary)
+    }
+
+    async fn call_model_with_rollback(
+        &mut self,
+        current_user_input: Option<&str>,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(FreehandEvent),
+    ) -> Result<ApiResponse> {
+        match self
+            .send_responses_request(&self.prompt.clone(), &self.items.clone(), true, cancel, on_event)
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(err) if self.edited_pending && err.is_bad_request() && self.last_good_path().is_file() => {
+                let reason = err.into_anyhow().to_string();
+                let raw = fs::read_to_string(self.last_good_path())?;
+                let last_good = parse_transcript_items(&raw)?;
+                let note = format!(
+                    "[harness] the API rejected your edited transcript ({reason}); restored transcript.last_good.json."
+                );
+                self.items =
+                    merge_rollback_items(last_good, &self.items, current_user_input, &note);
+                self.edited_pending = false;
+                on_event(FreehandEvent::HarnessNote(note));
+                self.save_transcript(true)?;
+                self.send_responses_request(&self.prompt.clone(), &self.items.clone(), true, cancel, on_event)
+                    .await
+                    .map_err(ApiCallError::into_anyhow)
+            }
+            Err(err) => Err(err.into_anyhow()),
+        }
+    }
+
+    async fn send_responses_request(
+        &mut self,
+        instructions: &str,
+        items: &[Value],
+        include_bash_tool: bool,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(FreehandEvent),
+    ) -> std::result::Result<ApiResponse, ApiCallError> {
+        let want_stream = !self.streaming_disabled;
+        match self
+            .send_responses_once(instructions, items, include_bash_tool, want_stream, cancel, on_event)
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(err) if want_stream && err.is_streaming_disabled() => {
+                self.streaming_disabled = true;
+                self.send_responses_once(instructions, items, include_bash_tool, false, cancel, on_event)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn send_responses_once(
+        &self,
+        instructions: &str,
+        items: &[Value],
+        include_bash_tool: bool,
+        stream: bool,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(FreehandEvent),
+    ) -> std::result::Result<ApiResponse, ApiCallError> {
+        let url = format!("{}/responses", self.endpoint.base_url.trim_end_matches('/'));
+        let mut body = json!({
+            "model": self.endpoint.model,
+            "instructions": instructions,
+            "input": items,
+            "stream": stream,
+            "store": false,
+        });
+        if include_bash_tool {
+            body["tools"] = json!([bash_tool_schema()]);
+        }
+        if let Some(ref effort) = self.endpoint.reasoning_effort
+            && !effort.trim().is_empty()
+        {
+            body["reasoning"] = json!({ "effort": effort });
+        }
+
+        let mut req = self.http.post(&url).json(&body);
+        if let Some(bearer) = self.endpoint.resolve_bearer() {
+            req = req.bearer_auth(bearer);
+        }
+        for (k, v) in &self.endpoint.extra_headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ApiCallError::Transport(anyhow::anyhow!("cancelled by user")));
+            }
+            r = req.send() => {
+                r.map_err(|e| ApiCallError::Transport(anyhow::anyhow!("HTTP request to {url} failed: {e}")))?
+            }
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ApiCallError::Http {
+                status: status.as_u16(),
+                body: text,
+            });
+        }
+
+        if !stream {
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| ApiCallError::Transport(e.into()))?;
+            let val: Value = serde_json::from_str(&text)
+                .map_err(|e| ApiCallError::Transport(anyhow::anyhow!("invalid JSON response: {e}")))?;
+            let parsed = parse_responses_object(&val);
+            if !parsed.assistant_text.is_empty() {
+                on_event(FreehandEvent::TextDelta(parsed.assistant_text.clone()));
+            }
+            return Ok(parsed);
+        }
+
+        // Parse Server-Sent Events (SSE) stream for OpenAI Responses API.
+        // Buffer raw bytes until `b'\n'` so multi-byte UTF-8 sequences split across
+        // TCP chunks are never corrupted into U+FFFD.
+        let mut byte_stream = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut streamed_text = String::new();
+        let mut completed_response: Option<Value> = None;
+        let mut fallback_items: Vec<Value> = Vec::new();
+
+        while let Some(chunk) = tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ApiCallError::Transport(anyhow::anyhow!("cancelled by user")));
+            }
+            c = byte_stream.next() => c,
+        } {
+            let bytes = chunk.map_err(|e| ApiCallError::Transport(e.into()))?;
+            buf.extend_from_slice(&bytes);
+            while let Some(idx) = buf.iter().position(|&b| b == b'\n') {
+                let line_bytes: Vec<u8> = buf.drain(..=idx).collect();
+                process_sse_line(
+                    &line_bytes,
+                    &mut streamed_text,
+                    &mut fallback_items,
+                    &mut completed_response,
+                    on_event,
+                )?;
+            }
+        }
+        // Flush any final SSE event if the stream closed without a trailing newline.
+        if !buf.is_empty() {
+            process_sse_line(
+                &buf,
+                &mut streamed_text,
+                &mut fallback_items,
+                &mut completed_response,
+                on_event,
+            )?;
+        }
+
+        if let Some(final_obj) = completed_response {
+            let mut parsed = parse_responses_object(&final_obj);
+            if parsed.assistant_text.is_empty() && !streamed_text.is_empty() {
+                parsed.assistant_text = streamed_text;
+            }
+            Ok(parsed)
+        } else {
+            if fallback_items.is_empty() && !streamed_text.is_empty() {
+                fallback_items.push(json!({
+                    "role": "assistant",
+                    "content": streamed_text
+                }));
+            }
+            Ok(ApiResponse {
+                output_items: fallback_items,
+                assistant_text: streamed_text,
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                incomplete_details: None,
+            })
+        }
+    }
+
+    async fn execute_bash(
+        &self,
+        command: &str,
+        timeout_s: u64,
+        call_id: &str,
+        cancel: &CancellationToken,
+    ) -> (i32, String) {
+        if command.trim().is_empty() {
+            return (2, "error: empty bash command".to_string());
+        }
+        let child = match TokioCommand::new("bash")
+            .arg("-c")
+            .arg(command)
+            .current_dir(&self.cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(err) => return (127, format!("failed to spawn bash: {err}")),
+        };
+
+        let wait_fut = child.wait_with_output();
+        let output = tokio::select! {
+            _ = cancel.cancelled() => {
+                return (130, "[harness] bash command cancelled by user".to_string());
+            }
+            res = tokio::time::timeout(Duration::from_secs(timeout_s), wait_fut) => {
+                match res {
+                    Ok(Ok(out)) => out,
+                    Ok(Err(err)) => return (1, format!("bash wait error: {err}")),
+                    Err(_) => return (124, format!("[harness] bash command timed out after {timeout_s}s")),
+                }
+            }
+        };
+
+        let exit_code = output.status.code().unwrap_or(-1);
+        let mut combined = String::new();
+        combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        if !output.stderr.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stderr));
+        }
+
+        if combined.len() > MAX_INLINE_TOOL_OUTPUT_BYTES {
+            let safe_id: String = call_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(32)
+                .collect();
+            let spill_path = self
+                .session_dir
+                .join("log")
+                .join("outputs")
+                .join(format!("turn-{}-{}.txt", self.meta.turn, safe_id));
+            let _ = fs::write(&spill_path, &combined);
+            let head: String = combined.chars().take(12_000).collect();
+            let tail: String = combined
+                .chars()
+                .rev()
+                .take(8_000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            combined = format!(
+                "{head}\n\n... [truncated {} bytes; full output saved at {}] ...\n\n{tail}",
+                combined.len(),
+                spill_path.display()
+            );
+        }
+
+        let formatted = if exit_code == 0 {
+            if combined.is_empty() {
+                "(no output, exit code 0)".to_string()
+            } else {
+                combined
+            }
+        } else {
+            format!("{combined}\n[exit code: {exit_code}]")
+        };
+        (exit_code, formatted)
+    }
+}
+
+fn process_sse_line(
+    line_bytes: &[u8],
+    streamed_text: &mut String,
+    fallback_items: &mut Vec<Value>,
+    completed_response: &mut Option<Value>,
+    on_event: &mut impl FnMut(FreehandEvent),
+) -> std::result::Result<(), ApiCallError> {
+    let line = String::from_utf8_lossy(line_bytes);
+    let trimmed = line.trim();
+    let Some(data) = trimmed.strip_prefix("data:") else {
+        return Ok(());
+    };
+    let payload = data.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return Ok(());
+    }
+    let Ok(ev) = serde_json::from_str::<Value>(payload) else {
+        return Ok(());
+    };
+    let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+    match ev_type {
+        "response.output_text.delta" => {
+            if let Some(delta) = ev.get("delta").and_then(Value::as_str) {
+                streamed_text.push_str(delta);
+                on_event(FreehandEvent::TextDelta(delta.to_string()));
+            }
+        }
+        "response.output_item.done" => {
+            if let Some(item) = ev.get("item") {
+                fallback_items.push(item.clone());
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            if let Some(r) = ev.get("response") {
+                *completed_response = Some(r.clone());
+            }
+        }
+        "response.failed" | "error" => {
+            return Err(ApiCallError::Http {
+                status: 400,
+                body: ev.to_string(),
+            });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Merge `last_good` transcript on HTTP 400 rollback while preserving:
+/// 1. Any `function_call_output` from `current_items` matching dangling `function_call` IDs in `last_good`
+///    (mid-turn bash edit rejected by API — avoids a second 400 for missing tool output).
+/// 2. The current turn's `user_input` if `last_good` predates it (between-turns edit rejected on new prompt).
+pub fn merge_rollback_items(
+    mut last_good: Vec<Value>,
+    current_items: &[Value],
+    current_user_input: Option<&str>,
+    harness_note: &str,
+) -> Vec<Value> {
+    let mut open_calls: Vec<String> = Vec::new();
+    for item in &last_good {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "function_call"
+            && let Some(id) = item
+                .get("call_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+        {
+            open_calls.push(id.to_string());
+        } else if kind == "function_call_output"
+            && let Some(id) = item.get("call_id").and_then(Value::as_str)
+        {
+            open_calls.retain(|c| c != id);
+        }
+    }
+
+    if !open_calls.is_empty() {
+        for call_id in open_calls {
+            if let Some(out_item) = current_items.iter().rev().find(|it| {
+                it.get("type").and_then(Value::as_str) == Some("function_call_output")
+                    && it.get("call_id").and_then(Value::as_str) == Some(call_id.as_str())
+            }) {
+                last_good.push(out_item.clone());
+            } else {
+                last_good.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": "[harness] tool output unavailable after transcript rollback"
+                }));
+            }
+        }
+    }
+
+    if let Some(prompt) = current_user_input {
+        let already_last = last_good
+            .iter()
+            .rev()
+            .find(|it| crate::freehand::store::is_real_user_message(it))
+            .is_some_and(|it| extract_item_text(it) == prompt);
+        if !already_last {
+            last_good.push(user_text_item(prompt));
+        }
+    }
+
+    last_good.push(user_text_item(harness_note));
+    last_good
+}
+
+fn user_text_item(text: &str) -> Value {
+    json!({
+        "role": "user",
+        "content": [{
+            "type": "input_text",
+            "text": text,
+        }]
+    })
+}
+
+fn bash_tool_schema() -> Value {
+    json!({
+        "type": "function",
+        "name": "bash",
+        "description": "Execute a shell command in the working directory via bash -c.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The bash command to execute."
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "description": "Optional timeout in seconds (default 120)."
+                }
+            },
+            "required": ["command"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn parse_responses_object(val: &Value) -> ApiResponse {
+    let output_arr = val
+        .get("output")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut clean_items = Vec::with_capacity(output_arr.len());
+    let mut text_parts = Vec::new();
+    for item in output_arr {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "message" || item.get("role").and_then(Value::as_str) == Some("assistant") {
+            let txt = extract_item_text(&item);
+            if !txt.is_empty() {
+                text_parts.push(txt.clone());
+                clean_items.push(json!({
+                    "role": "assistant",
+                    "content": txt
+                }));
+            }
+        } else if kind == "function_call" {
+            clean_items.push(json!({
+                "type": "function_call",
+                "call_id": item.get("call_id").or_else(|| item.get("id")).cloned().unwrap_or_else(|| json!("call_0")),
+                "name": item.get("name").cloned().unwrap_or_else(|| json!("bash")),
+                "arguments": item.get("arguments").cloned().unwrap_or_else(|| json!("{}")),
+            }));
+        }
+    }
+
+    let assistant_text = if text_parts.is_empty() {
+        val.get("output_text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        text_parts.join("\n")
+    };
+
+    let usage = val.get("usage");
+    let input_tokens = usage
+        .and_then(|u| u.get("input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = usage
+        .and_then(|u| u.get("output_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_tokens = usage
+        .and_then(|u| u.get("total_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(input_tokens + output_tokens);
+    let incomplete_details = val
+        .get("incomplete_details")
+        .filter(|v| !v.is_null())
+        .cloned();
+
+    ApiResponse {
+        output_items: clean_items,
+        assistant_text,
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        incomplete_details,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::freehand::store::create_session_in;
+    use tempfile::TempDir;
+
+    fn dummy_endpoint() -> FreehandEndpointConfig {
+        FreehandEndpointConfig {
+            provider: "openai-responses".to_string(),
+            model: "test-model".to_string(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            workdir: None,
+            auth: "api_key".to_string(),
+            api_key: None,
+            api_key_env: None,
+            reasoning_effort: None,
+            context_window: Some(128_000),
+            bash_timeout_s: 30,
+            extra_headers: vec![],
+            extra: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn mid_turn_transcript_edit_preserves_tail_and_flags_pending() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("sessions");
+        let cwd = tmp.path().join("proj");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let dir = create_session_in(&root, &cwd, &dummy_endpoint(), true, Some("20261218-040000-abcdef")).unwrap();
+        let mut agent = FreehandAgent::open(dir.clone(), dummy_endpoint()).unwrap();
+        agent.items = vec![
+            user_text_item("old item 1"),
+            user_text_item("old item 2"),
+        ];
+        agent.save_transcript(true).unwrap();
+
+        // Append mid-turn tool output (after saved_len=2)
+        agent.items.push(json!({
+            "type": "function_call_output",
+            "call_id": "c1",
+            "output": "ok"
+        }));
+
+        // Model edits transcript.json on disk to shrink 2 old items -> 1 item
+        atomic_write_json(
+            &dir.join("transcript.json"),
+            &json!({ "items": [user_text_item("condensed item")] }),
+        )
+        .unwrap();
+
+        let mut notes = Vec::new();
+        agent.load_transcript_if_edited("mid-turn", &mut |ev| {
+            if let FreehandEvent::HarnessNote(n) = ev {
+                notes.push(n);
+            }
+        });
+
+        assert!(agent.edited_pending);
+        assert_eq!(agent.meta.transcript_edits, 1);
+        assert_eq!(agent.items.len(), 2); // 1 edited + 1 preserved tail
+        assert_eq!(
+            agent.items.get(1).and_then(|v| v.get("call_id")).and_then(Value::as_str),
+            Some("c1")
+        );
+        assert!(notes.first().unwrap().contains("2 -> 1 items"));
+        // last_good must still hold the pre-edit 2 items because edited_pending == true
+        let good = parse_transcript_items(&fs::read_to_string(agent.last_good_path()).unwrap()).unwrap();
+        assert_eq!(good.len(), 2);
+    }
+
+    #[test]
+    fn corrupt_transcript_edit_keeps_previous_items() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("sessions");
+        let cwd = tmp.path().join("proj");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let dir = create_session_in(&root, &cwd, &dummy_endpoint(), true, Some("20261218-040001-123456")).unwrap();
+        let mut agent = FreehandAgent::open(dir.clone(), dummy_endpoint()).unwrap();
+        agent.items = vec![user_text_item("valid item")];
+        agent.save_transcript(true).unwrap();
+
+        fs::write(dir.join("transcript.json"), "{ not valid json").unwrap();
+        let mut notes = Vec::new();
+        agent.load_transcript_if_edited("between turns", &mut |ev| {
+            if let FreehandEvent::HarnessNote(n) = ev {
+                notes.push(n);
+            }
+        });
+
+        assert_eq!(agent.items.len(), 1);
+        assert!(!agent.edited_pending);
+        assert!(notes.first().unwrap().contains("could not be loaded"));
+    }
+}
