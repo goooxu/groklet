@@ -38,12 +38,12 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::home_dir()
 }
 
-/// `<home>/.grok`, canonicalized via `dunce` (not `std::fs::canonicalize`,
+/// `<home>/.groklet`, canonicalized via `dunce` (not `std::fs::canonicalize`,
 /// which yields Windows `\\?\` verbatim paths).
 fn grok_home_in(home: &Path) -> PathBuf {
     dunce::canonicalize(home)
         .unwrap_or_else(|_| home.to_path_buf())
-        .join(".grok")
+        .join(".groklet")
 }
 
 /// `$GROK_HOME` verbatim when non-empty, else `<home>/.grok`.
@@ -64,9 +64,10 @@ pub fn resolve_grok_home() -> Option<PathBuf> {
 }
 
 /// [`resolve_grok_home`] plus the [`GrokHomeSource`] the path came from.
+/// Reads `$GROKLET_HOME`, falling back to `<home>/.groklet`.
 pub fn resolve_grok_home_with_source() -> Option<(PathBuf, GrokHomeSource)> {
     resolve_grok_home_from(
-        std::env::var_os("GROK_HOME").as_deref(),
+        std::env::var_os("GROKLET_HOME").as_deref(),
         home_dir().as_deref(),
     )
 }

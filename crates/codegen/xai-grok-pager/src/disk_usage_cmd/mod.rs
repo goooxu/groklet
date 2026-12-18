@@ -20,7 +20,7 @@ use xai_fast_worktree::{
 const SCHEMA_VERSION: u32 = 2;
 #[derive(Clone, Debug, clap::Args)]
 #[command(
-    after_help = "Lists every top-level directory in the grok home, largest first."
+    after_help = "Lists every top-level directory in the groklet home (~/.groklet), largest first."
 )]
 pub struct DiskUsageArgs {
     /// Emit machine-readable JSON output.

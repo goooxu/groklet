@@ -190,7 +190,7 @@ pub(super) fn render_auth(buf: &mut Buffer, area: Rect, theme: &Theme, hint: &Mi
                 area,
                 y,
                 bottom,
-                Line::from(Span::styled("Sign in to Grok", bold)),
+                Line::from(Span::styled("Sign in to Groklet", bold)),
             );
             y = put_line(buf, area, y, bottom, Line::default());
             match url {
@@ -297,7 +297,7 @@ pub(super) fn render_auth(buf: &mut Buffer, area: Rect, theme: &Theme, hint: &Mi
                 y,
                 bottom,
                 Line::from(Span::styled(
-                    "Grok Build may run or modify contents in this directory,",
+                    "Groklet may run or modify contents in this directory,",
                     gray,
                 )),
             );
