@@ -18,24 +18,24 @@ enum SessionsCommand {
         /// Maximum number of sessions to show
         #[arg(short = 'n', long, default_value = "20")]
         limit: usize,
-        /// Show sessions from all working directories (FreeHand mode)
+        /// Show sessions from all working directories
         #[arg(long)]
         all: bool,
     },
-    /// Delete a session from local history (moves to trash in FreeHand mode unless --purge is set)
+    /// Delete a session (moves to trash unless --purge is set)
     Delete {
-        /// Session id (or unique prefix/title in FreeHand mode) to delete.
+        /// Session id (or unique prefix/title) to delete.
         id: String,
-        /// Permanently delete instead of moving to trash (FreeHand mode)
+        /// Permanently delete instead of moving to trash
         #[arg(long)]
         purge: bool,
     },
-    /// Restore a soft-deleted session from trash (FreeHand mode)
+    /// Restore a soft-deleted session from trash
     Restore {
         /// Trashed session id or unique prefix
         id: String,
     },
-    /// List soft-deleted sessions in trash (FreeHand mode)
+    /// List soft-deleted sessions in trash
     Trash {
         /// Maximum number of trashed sessions to show
         #[arg(short = 'n', long, default_value = "20")]

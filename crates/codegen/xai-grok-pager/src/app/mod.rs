@@ -109,7 +109,7 @@ Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses A
 4) Quick start with xAI directly (no config.toml required)
    export XAI_API_KEY=\"xai-...\" && prong
 
-Tip: Pass `--session-mode freehand` (or set `[session] mode = \"freehand\"`) for FreeHand-compatible sessions.";
+Tip: Pass `--freehand` (or set `[session] mode = \"freehand\"`) for FreeHand-compatible sessions.";
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
 pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
@@ -1342,11 +1342,7 @@ fn print_exit_resume_hint(info: &ExitInfo, max_width: usize, w: &mut impl Write)
     if xai_grok_shell::freehand::effective_session_mode_fast(None)
         == xai_grok_shell::freehand::SessionMode::Freehand
     {
-        let _ = writeln!(
-            w,
-            "  prong --session-mode freehand --resume {}",
-            info.session_id
-        );
+        let _ = writeln!(w, "  prong --freehand --resume {}", info.session_id);
     } else {
         let _ = writeln!(w, "  prong --resume {}", info.session_id);
     }
@@ -1704,10 +1700,10 @@ pub(crate) fn set_terminal_title(title: &str) {
 fn terminal_title_string(title: &str) -> String {
     let sanitized: String = title.chars().filter(|c| !c.is_control()).collect();
     if sanitized.is_empty() {
-        "grok".into()
+        "prong".into()
     } else {
-        let truncated: String = sanitized.chars().take(80 - 6).collect();
-        format!("{} - grok", truncated)
+        let truncated: String = sanitized.chars().take(80 - 8).collect();
+        format!("{} - prong", truncated)
     }
 }
 #[cfg(test)]
@@ -1757,11 +1753,11 @@ mod tests {
     fn terminal_title_strips_control_characters() {
         assert_eq!(
             terminal_title_string("evil\x07\x1b]52;c;payload\x07title"),
-            "evil]52;c;payloadtitle - grok"
+            "evil]52;c;payloadtitle - prong"
         );
-        assert_eq!(terminal_title_string("\x07\x1b\x00"), "grok");
-        assert_eq!(terminal_title_string(""), "grok");
-        assert_eq!(terminal_title_string("My chat"), "My chat - grok");
+        assert_eq!(terminal_title_string("\x07\x1b\x00"), "prong");
+        assert_eq!(terminal_title_string(""), "prong");
+        assert_eq!(terminal_title_string("My chat"), "My chat - prong");
     }
     #[test]
     fn hunk_tracker_mode_nothing_set_is_none() {

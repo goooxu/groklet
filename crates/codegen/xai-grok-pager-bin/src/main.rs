@@ -1340,7 +1340,7 @@ fn main() {
         xai_grok_update::channel_name().unwrap_or_default(),
     ));
     let args = PagerArgs::parse_cli();
-    if let Some(mode) = args.session_mode {
+    if let Some(mode) = args.effective_cli_session_mode() {
         xai_grok_shell::freehand::set_cli_session_mode(mode);
     }
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
@@ -1567,7 +1567,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 let effective_mode = xai_grok_shell::freehand::resolve_session_mode(
-                    args.session_mode,
+                    args.effective_cli_session_mode(),
                     &agent_config,
                 );
                 return xai_grok_pager::sessions_cmd::run(
@@ -1582,7 +1582,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
                     .unwrap_or_default();
                 let effective_mode = xai_grok_shell::freehand::resolve_session_mode(
-                    args.session_mode,
+                    args.effective_cli_session_mode(),
                     &agent_config,
                 );
                 if effective_mode == xai_grok_shell::freehand::SessionMode::Freehand {

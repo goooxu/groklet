@@ -599,10 +599,19 @@ async fn handle_ext_session_list(args: &acp::ExtRequest) -> Result<acp::ExtRespo
             let updated_iso = chrono::DateTime::from_timestamp(s.asked_ts as i64, 0)
                 .map(|dt| dt.to_rfc3339())
                 .unwrap_or_else(|| s.created.clone());
+            let clean_title = s.title.trim().to_string();
+            let title_val = if clean_title.is_empty() {
+                Value::Null
+            } else {
+                Value::String(clean_title.clone())
+            };
             json!({
                 "sessionId": s.id,
                 "cwd": s.cwd,
-                "title": if s.title.trim().is_empty() { Value::Null } else { Value::String(s.title) },
+                "title": title_val,
+                "summary": clean_title,
+                "firstPrompt": title_val,
+                "createdAt": s.created,
                 "updatedAt": updated_iso,
                 "_meta": {
                     "x.ai/session": {
