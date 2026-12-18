@@ -4,12 +4,12 @@ version = "1.0.45"
 edition.workspace = true
 license = "Apache-2.0"
 authors = ["xAI"]
-default-run = "groklet"
+default-run = "prong"
 
-# Composition-root binary for Groklet. This package links both the pager
+# Composition-root binary for Prong. This package links both the pager
 # library and the scrollback-native `xai-grok-pager-minimal` render mode.
 [[bin]]
-name = "groklet"
+name = "prong"
 path = "src/main.rs"
 
 [dependencies]

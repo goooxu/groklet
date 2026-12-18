@@ -802,7 +802,7 @@ async fn most_recent_session_id(
         let first = recent.first().ok_or_else(|| {
             anyhow::anyhow!(
                 "No FreeHand session found for current directory. \
-                 Use 'groklet --session-mode freehand' to start a new session."
+                 Use 'prong --session-mode freehand' to start a new session."
             )
         })?;
         let title = if first.title.trim().is_empty() {
