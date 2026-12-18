@@ -1,87 +1,80 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Groklet icon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Prong icon">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#090D16"/>
-      <stop offset="55%" stop-color="#101829"/>
-      <stop offset="100%" stop-color="#0B1320"/>
+      <stop offset="0%" stop-color="#090F1B"/>
+      <stop offset="55%" stop-color="#101B2E"/>
+      <stop offset="100%" stop-color="#0B1622"/>
     </linearGradient>
-    <radialGradient id="glow" cx="290" cy="220" r="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
-      <stop offset="58%" stop-color="#10B981" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#090D16" stop-opacity="0"/>
+    <radialGradient id="glow" cx="256" cy="236" r="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.20"/>
+      <stop offset="58%" stop-color="#38BDF8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#090F1B" stop-opacity="0"/>
     </radialGradient>
-    <!-- Unified userSpaceOnUse gradient so ring and G-bar blend seamlessly with zero seam -->
-    <linearGradient id="ring" x1="110" y1="120" x2="390" y2="400" gradientUnits="userSpaceOnUse">
+    <linearGradient id="horn" x1="120" y1="84" x2="392" y2="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="face-l" x1="170" y1="220" x2="256" y2="424" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="60%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="face-r" x1="256" y1="220" x2="342" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0"/>
       <stop offset="100%" stop-color="#94A3B8"/>
     </linearGradient>
-    <linearGradient id="arc" x1="78" y1="406" x2="438" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="52%" stop-color="#2DD4BF"/>
-      <stop offset="100%" stop-color="#A7F3D0"/>
-    </linearGradient>
     <linearGradient id="border" x1="20" y1="20" x2="492" y2="492" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F8FAFC" stop-opacity="0.28"/>
-      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0.36"/>
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.38"/>
+      <stop offset="50%" stop-color="#94A3B8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.40"/>
     </linearGradient>
-    <!-- Clean negative-space channel around the sweeping orbital trajectory -->
-    <mask id="ring-cut">
-      <rect width="512" height="512" fill="white"/>
-      <path
-        d="M 64 416 Q 214 236 446 100"
-        fill="none"
-        stroke="black"
-        stroke-width="68"
-        stroke-linecap="round"
-      />
-    </mask>
   </defs>
 
-  <!-- Rounded obsidian tile -->
+  <!-- Rounded obsidian app tile -->
   <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#bg)"/>
   <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#glow)"/>
   <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="url(#border)" stroke-width="5"/>
 
-  <!-- Signature Grok open 'G' ring (ring + seamless crossbar), cleanly pierced by the orbital slash -->
-  <g mask="url(#ring-cut)">
-    <circle
-      cx="248"
-      cy="264"
-      r="130"
-      fill="none"
-      stroke="url(#ring)"
-      stroke-width="42"
-    />
-    <!-- Seamless G crossbar (exact same userSpaceOnUse gradient, meets ring centerline at x=378) -->
-    <path
-      d="M 272 288 L 380 288"
-      fill="none"
-      stroke="url(#ring)"
-      stroke-width="38"
-      stroke-linecap="butt"
-    />
-    <circle cx="272" cy="288" r="19" fill="url(#ring)"/>
-  </g>
-
-  <!-- Iconic sweeping upward orbital trajectory arc (horizontal baseline cut like the original grok-build emblem) -->
+  <!-- Left Pronghorn horn: slender sweeping lyre + single crisp inward prong tine -->
   <path
-    d="M 78 402
-       L 132 402
-       Q 244 252 432 110
-       Q 222 222 78 402
+    d="M 222 238
+       C 188 214, 152 178, 146 132
+       C 143 102, 162 84, 188 86
+       C 204 87, 214 96, 222 106
+       C 204 102, 184 106, 178 124
+       C 172 142, 180 162, 198 176
+       L 228 166
+       L 208 196
+       C 218 206, 228 216, 236 230
        Z"
-    fill="url(#arc)"
+    fill="url(#horn)"
   />
 
-  <!-- Crisp 4-point "-let" spark hovering just past the trajectory apex -->
+  <!-- Right Pronghorn horn: exact mirror -->
   <path
-    d="M 426 68
-       C 429 90, 437 98, 459 101
-       C 437 104, 429 112, 426 134
-       C 423 112, 415 104, 393 101
-       C 415 98, 423 90, 426 68 Z"
-    fill="#F8FAFC"
+    d="M 290 238
+       C 324 214, 360 178, 366 132
+       C 369 102, 350 84, 324 86
+       C 308 87, 298 96, 290 106
+       C 308 102, 328 106, 334 124
+       C 340 142, 332 162, 314 176
+       L 284 166
+       L 304 196
+       C 294 206, 284 216, 276 230
+       Z"
+    fill="url(#horn)"
   />
+
+  <!-- Sleek swept-back ears -->
+  <path d="M 196 266 L 122 246 L 176 296 Z" fill="#64748B" fill-opacity="0.88"/>
+  <path d="M 316 266 L 390 246 L 336 296 Z" fill="#475569" fill-opacity="0.88"/>
+
+  <!-- Origami dual-facet geometric Pronghorn head (clean left & right planes) -->
+  <polygon points="256,226 184,274 218,368 256,422" fill="url(#face-l)"/>
+  <polygon points="256,226 328,274 294,368 256,422" fill="url(#face-r)"/>
+
+  <!-- Sharp minimal eyes & cyan nose accent -->
+  <polygon points="204,294 234,306 218,314" fill="#0B1320"/>
+  <polygon points="308,294 278,306 294,314" fill="#0B1320"/>
+  <polygon points="242,386 256,408 270,386 256,392" fill="#2DD4BF"/>
 </svg>

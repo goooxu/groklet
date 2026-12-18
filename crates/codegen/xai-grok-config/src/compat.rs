@@ -403,7 +403,7 @@ impl CompatConfig {
     /// Config directories that may contain `skills/` subdirectories, in priority order. `.grok` and `.agents` are always included; `.claude` and
     /// `.cursor` are gated on their respective `skills` cell.
     pub fn skill_config_dirs(&self) -> Vec<&'static str> {
-        let mut dirs = vec![".groklet", ".agents"];
+        let mut dirs = vec![".prong", ".agents"];
         if self.claude.skills {
             dirs.push(".claude");
         }
@@ -413,10 +413,10 @@ impl CompatConfig {
         dirs
     }
 
-    /// Subdirectories scanned for `*.md` rules files. `.groklet/rules` is always included;
+    /// Subdirectories scanned for `*.md` rules files. `.prong/rules` is always included;
     /// `.claude/rules` and `.cursor/rules` are gated on their respective `rules` cell.
     pub fn rules_dirs(&self) -> Vec<&'static str> {
-        let mut dirs = vec![".groklet/rules"];
+        let mut dirs = vec![".prong/rules"];
         if self.claude.rules {
             dirs.push(".claude/rules");
         }

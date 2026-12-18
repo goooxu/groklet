@@ -1,6 +1,6 @@
 //! CLI helpers for `sessions` and `export` subcommands under `--session-mode freehand`.
 //!
-//! Interactive sessions and headless (`-p`) runs both use Groklet's unified Minimal TUI
+//! Interactive sessions and headless (`-p`) runs both use Prong's unified Minimal TUI
 //! and ACP pipeline via `xai_grok_shell::freehand::acp_bridge`.
 
 use crate::export_cmd::ExportArgs;
@@ -37,7 +37,7 @@ pub fn run_sessions_delete(id: &str, purge: bool) -> Result<()> {
     } else {
         let dst = trash_session(id)?;
         println!(
-            "Moved FreeHand session '{}' to trash ({}). Use `groklet --session-mode freehand sessions restore {}` to recover.",
+            "Moved FreeHand session '{}' to trash ({}). Use `prong --session-mode freehand sessions restore {}` to recover.",
             id,
             dst.display(),
             dst.file_name().and_then(|n| n.to_str()).unwrap_or(id)

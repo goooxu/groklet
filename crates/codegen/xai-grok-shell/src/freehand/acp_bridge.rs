@@ -1,6 +1,6 @@
-//! ACP bridge connecting FreeHand session management directly into Groklet's
-//! `MvpAgent` so Minimal TUI (`xai-grok-pager`), headless (`groklet -p`), and
-//! `groklet agent stdio` ALL share the exact same UI, config, and CLI pipeline.
+//! ACP bridge connecting FreeHand session management directly into Prong's
+//! `MvpAgent` so Minimal TUI (`xai-grok-pager`), headless (`prong -p`), and
+//! `prong agent stdio` ALL share the exact same UI, config, and CLI pipeline.
 //!
 //! Only the session layer is separated:
 //! - Storage: `$FREEHAND_HOME/sessions/<YYYYMMDD-HHMMSS-6hex>/` (upstream FreeHand compatible)
@@ -363,7 +363,7 @@ fn summary_to_acp_info(s: SessionSummary) -> acp::SessionInfo {
 }
 
 /// Handle `acp::Agent::prompt` in FreeHand mode — streams live deltas, bash tool calls,
-/// results, harness notes, and per-turn meter straight into Groklet's Minimal TUI / headless emitter.
+/// results, harness notes, and per-turn meter straight into Prong's Minimal TUI / headless emitter.
 pub(crate) async fn handle_prompt(
     agent: &MvpAgent,
     arguments: acp::PromptRequest,
@@ -548,7 +548,7 @@ pub(crate) async fn handle_set_config_option(
 
 /// Handle FreeHand-specific ACP extension methods (`x.ai/session/*`, `x.ai/compact_conversation`,
 /// `x.ai/rewind/*`). Returns `None` for non-session methods so `MvpAgent::ext_method` falls through
-/// to shared Groklet handlers (`x.ai/models/list`, `x.ai/getApiKey`, etc.).
+/// to shared Prong handlers (`x.ai/models/list`, `x.ai/getApiKey`, etc.).
 pub(crate) async fn try_handle_ext_method(
     agent: &MvpAgent,
     args: &acp::ExtRequest,
@@ -979,7 +979,7 @@ async fn handle_ext_rewind_execute(
     } else {
         None
     };
-    // Groklet rewind uses 0-based prompt_index; snapshots.rewind_to uses 1-based index.
+    // Prong rewind uses 0-based prompt_index; snapshots.rewind_to uses 1-based index.
     let summary = fh
         .rewind_with_mode(Some(target_idx + 1), mode)
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;

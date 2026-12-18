@@ -13,7 +13,7 @@ use crate::error::AgentBuildError;
 use crate::prompt::context::TemplateOverride;
 
 /// Project-level agent directories to scan (`.grok/agents/` plus `.claude/agents/` for compat).
-const PROJECT_AGENT_SUBDIRS: &[&str] = &[".groklet/agents", ".claude/agents"];
+const PROJECT_AGENT_SUBDIRS: &[&str] = &[".prong/agents", ".claude/agents"];
 
 /// Existing project-level agent dirs (`.grok/agents` / `.claude/agents`), walked from `cwd` up to the git worktree root (inclusive).
 /// Returns `(existing dirs, git_root)`.
@@ -176,7 +176,7 @@ pub(crate) fn user_agent_dirs(
     // (i.e. GROK_HOME points elsewhere) so agents left in the old location are
     // still discovered and stay consistent with scope_from_path classification.
     let legacy_grok = home
-        .map(|h| h.join(".groklet"))
+        .map(|h| h.join(".prong"))
         .filter(|legacy| grok_home != Some(legacy.as_path()));
 
     let mut dirs = Vec::new();

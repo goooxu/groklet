@@ -13,20 +13,20 @@ pub fn grok_application() -> PathBuf {
     grok_application_in(&grok_home())
 }
 
-/// [`grok_application`] under an explicit home instead of `$GROKLET_HOME`.
+/// [`grok_application`] under an explicit home instead of `$PRONG_HOME`.
 pub fn grok_application_in(home: &std::path::Path) -> PathBuf {
     let name = if cfg!(windows) {
-        "groklet.exe"
+        "prong.exe"
     } else {
-        "groklet"
+        "prong"
     };
     home.join("bin").join(name)
 }
 
-/// System-wide config directory: `/etc/groklet/` on Unix, `None` on Windows.
+/// System-wide config directory: `/etc/prong/` on Unix, `None` on Windows.
 pub fn system_config_dir() -> Option<PathBuf> {
     if cfg!(unix) {
-        Some(PathBuf::from("/etc/groklet"))
+        Some(PathBuf::from("/etc/prong"))
     } else {
         None
     }

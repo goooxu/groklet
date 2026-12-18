@@ -29,9 +29,9 @@ pub fn display_grok_home_prefix() -> String {
 pub fn display_grok_home_prefix_for(home: &Path) -> String {
     let default = xai_grok_config::default_grok_home();
     if home == default || home == dunce::canonicalize(&default).unwrap_or(default) {
-        "~/.groklet".to_string()
+        "~/.prong".to_string()
     } else {
-        "$GROKLET_HOME".to_string()
+        "$PRONG_HOME".to_string()
     }
 }
 

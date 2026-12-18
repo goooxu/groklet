@@ -1,13 +1,13 @@
 //! FreeHand-style session management & minimal Bitter-Lesson runtime.
 //!
-//! Coexists cleanly with Groklet's default JSONL session manager, selected via:
+//! Coexists cleanly with Prong's default JSONL session manager, selected via:
 //! - `--session-mode freehand`
-//! - `GROKLET_SESSION_MODE=freehand`
-//! - `[session] mode = "freehand"` in `~/.groklet/config.toml`
+//! - `PRONG_SESSION_MODE=freehand`
+//! - `[session] mode = "freehand"` in `~/.prong/config.toml`
 //!
 //! On-disk layout & JSON schemas are directly compatible with upstream `microsoft/FreeHand`:
-//! - Home: `$FREEHAND_HOME` (default `~/.freehand`; or `$GROKLET_HOME/freehand` when only
-//!   `GROKLET_HOME` is explicitly set for isolated runs)
+//! - Home: `$FREEHAND_HOME` (default `~/.freehand`; or `$PRONG_HOME/freehand` when only
+//!   `PRONG_HOME` is explicitly set for isolated runs)
 //! - Sessions: `<home>/sessions/<YYYYMMDD-HHMMSS-6hex>/`
 //! - Trash: `<home>/trash/<id>/` (with `.trashed-at`)
 //! - Shared git snapshots: `<home>/snapshots/<folder>-<sha16>/`
@@ -24,12 +24,12 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Session management mode selectable via CLI `--session-mode`, env `GROKLET_SESSION_MODE`,
-/// or `[session] mode = ...` in `~/.groklet/config.toml`.
+/// Session management mode selectable via CLI `--session-mode`, env `PRONG_SESSION_MODE`,
+/// or `[session] mode = ...` in `~/.prong/config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionMode {
-    /// Groklet's default harness-managed JSONL session storage & 17-tool coding runtime.
+    /// Prong's default harness-managed JSONL session storage & 17-tool coding runtime.
     #[default]
     Default,
     /// FreeHand-compatible flat session storage (`~/.freehand/sessions/<id>/`),
@@ -48,7 +48,7 @@ impl SessionMode {
 
     pub fn parse_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "default" | "groklet" => Some(Self::Default),
+            "default" | "prong" => Some(Self::Default),
             "freehand" => Some(Self::Freehand),
             _ => None,
         }
@@ -82,7 +82,7 @@ fn process_cli_session_mode() -> Option<SessionMode> {
 }
 
 /// Resolve effective session mode with precedence:
-/// explicit override > CLI `--session-mode` > `GROKLET_SESSION_MODE` env var >
+/// explicit override > CLI `--session-mode` > `PRONG_SESSION_MODE` env var >
 /// `[session] mode` in `config.toml` > `Default`.
 pub fn resolve_session_mode(
     cli_override: Option<SessionMode>,
@@ -91,7 +91,7 @@ pub fn resolve_session_mode(
     if let Some(mode) = cli_override.or_else(process_cli_session_mode) {
         return mode;
     }
-    if let Ok(env_val) = std::env::var("GROKLET_SESSION_MODE")
+    if let Ok(env_val) = std::env::var("PRONG_SESSION_MODE")
         && let Some(mode) = SessionMode::parse_str(&env_val)
     {
         return mode;
@@ -104,7 +104,7 @@ pub fn effective_session_mode_fast(cli_override: Option<SessionMode>) -> Session
     if let Some(mode) = cli_override.or_else(process_cli_session_mode) {
         return mode;
     }
-    if let Ok(env_val) = std::env::var("GROKLET_SESSION_MODE")
+    if let Ok(env_val) = std::env::var("PRONG_SESSION_MODE")
         && let Some(mode) = SessionMode::parse_str(&env_val)
     {
         return mode;
@@ -251,7 +251,7 @@ impl FreehandEndpointConfig {
     }
 }
 
-/// Resolve model & endpoint settings for FreeHand mode from Groklet's `AgentConfig`.
+/// Resolve model & endpoint settings for FreeHand mode from Prong's `AgentConfig`.
 pub fn resolve_endpoint_config(
     agent_config: &AgentConfig,
     cli_model: Option<&str>,
@@ -345,14 +345,14 @@ pub fn resolve_endpoint_config(
 /// Resolve the FreeHand home directory (pure path computation; no filesystem side effects).
 /// Precedence (compatible with upstream `microsoft/FreeHand`):
 /// 1. `$FREEHAND_HOME` if set and non-empty
-/// 2. `$GROKLET_HOME/freehand` if `GROKLET_HOME` is explicitly set (keeps isolated/test runs hermetic)
+/// 2. `$PRONG_HOME/freehand` if `PRONG_HOME` is explicitly set (keeps isolated/test runs hermetic)
 /// 3. `~/.freehand` (exact upstream FreeHand default home)
 pub fn freehand_home() -> PathBuf {
     if let Ok(fh) = std::env::var("FREEHAND_HOME")
         && !fh.trim().is_empty()
     {
         PathBuf::from(fh)
-    } else if let Ok(gh) = std::env::var("GROKLET_HOME")
+    } else if let Ok(gh) = std::env::var("PRONG_HOME")
         && !gh.trim().is_empty()
     {
         PathBuf::from(gh).join("freehand")
