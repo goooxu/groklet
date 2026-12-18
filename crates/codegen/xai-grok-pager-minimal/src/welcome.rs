@@ -37,24 +37,12 @@ pub fn maybe_commit_welcome(app: &mut AppView, terminal: &mut PagerTerminal) {
     }
 }
 
-/// Print the card at the top of the screen, followed by the block gap.
+/// Print the welcome card inline at the current cursor position, followed by the block gap.
+/// Leaves existing terminal content intact (no screen clear).
 pub(crate) fn print_welcome_card(
     app: &AppView,
     terminal: &mut PagerTerminal,
 ) -> std::io::Result<()> {
-    let width = terminal.viewport_area().width;
-    // Reset the live viewport to the top of the screen and clear what's visible, so the card commits at row 0 and the app "owns" the window
-    // The viewport is not bottom-pinned, so subsequent commits flow downward from here
-    // Pre-existing native scrollback is untouched; scrolling up still shows whatever was there before
-    let live_h = terminal.viewport_area().height;
-    terminal.set_viewport_area(ratatui::layout::Rect {
-        x: 0,
-        y: 0,
-        width,
-        height: live_h,
-    });
-    terminal.clear()?;
-
     let theme = Theme::current();
     let version = xai_grok_version::VERSION;
     let (cwd, model) = match &app.active_view {

@@ -23,11 +23,52 @@ pub use crate::link_opener;
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
 
+/// Marker error for first-run unconfigured startup: printed directly without an `Error:` prefix.
+#[derive(Debug)]
+pub struct FirstRunGuideError;
+
+impl std::fmt::Display for FirstRunGuideError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(FIRST_RUN_CONFIG_GUIDE)
+    }
+}
+
+impl std::error::Error for FirstRunGuideError {}
+
+/// Fast pre-terminal check: returns `true` if `XAI_API_KEY` or at least one usable
+/// `[model.*]` entry (custom endpoint, inline `api_key`, resolved `env_key`, or `auth_provider`)
+/// is configured, using the exact same policy as `MvpAgent::initialize`.
+fn has_configured_credentials_fast() -> bool {
+    if xai_grok_shell::agent::auth_method::has_xai_api_key_env() {
+        return true;
+    }
+    let Ok(cfg) = xai_grok_shell::config::load_agent_config_disk_only() else {
+        return false;
+    };
+    if cfg.grok_com_config.api_key_auth_disabled() {
+        return false;
+    }
+    cfg.config_models.values().any(|m| {
+        let has_inline = m.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        let has_env = m.env_key.as_ref().is_some_and(|ek| {
+            ek.names()
+                .iter()
+                .any(|n| std::env::var(n).ok().is_some_and(|v| !v.trim().is_empty()))
+        });
+        let has_provider = m
+            .auth_provider
+            .as_deref()
+            .is_some_and(|p| cfg.auth_providers.contains_key(p));
+        let is_custom = m.base_url.as_deref().is_some_and(|u| {
+            !u.trim().is_empty() && !u.contains("api.x.ai") && !u.contains("grok.com")
+        });
+        has_inline || has_env || has_provider || is_custom
+    })
+}
+
 /// First-run configuration guide shown when neither an API key nor a custom model endpoint is configured.
 pub(crate) const FIRST_RUN_CONFIG_GUIDE: &str = "\
-No API key or model endpoint configured.
-
-Prong uses the OpenAI Responses API (/v1/responses). Choose one of the options below:
+Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses API /v1/responses):
 
 1) API endpoint + environment variable key (Recommended)
    Create ~/.prong/config.toml (or $PRONG_HOME/config.toml):
@@ -1014,6 +1055,11 @@ pub async fn run(
         crate::render::draw::spawn_writer_thread()
             .context("failed to spawn the term-writer thread")?;
     let cursor_blink = event_loop::load_initial_ui_config().cursor_blink;
+    // Pre-flight check BEFORE initializing the terminal so unconfigured first runs
+    // print a clean setup guide with zero blank lines or terminal flicker.
+    if !has_configured_credentials_fast() {
+        return Err(FirstRunGuideError.into());
+    }
     let TerminalInit {
         mut terminal,
         screen_mode,
@@ -1158,7 +1204,7 @@ pub async fn run(
             screen_mode,
         );
         crate::unified_log::flush_blocking().await;
-        anyhow::bail!("{FIRST_RUN_CONFIG_GUIDE}");
+        return Err(FirstRunGuideError.into());
     }
     let agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());

@@ -427,18 +427,10 @@ async fn authenticate(
     default_auth_method_id: Option<&acp::AuthMethodId>,
 ) -> anyhow::Result<bool> {
     let method_id = crate::acp::select_eager_auth_method(auths, default_auth_method_id)
-        .ok_or_else(|| {
-            use std::io::IsTerminal;
-            let interactive = std::io::stdin().is_terminal()
-                && !xai_grok_shell::util::clipboard::is_remote_session();
-            anyhow::anyhow!("{}", auth_required_message(interactive))
-        })?;
+        .ok_or_else(|| anyhow::Error::new(crate::app::FirstRunGuideError))?;
     let kind = AuthMethodKind::from_id(&method_id);
     if kind.needs_interactive_login() {
-        use std::io::IsTerminal;
-        let interactive =
-            std::io::stdin().is_terminal() && !xai_grok_shell::util::clipboard::is_remote_session();
-        anyhow::bail!("{}", auth_required_message(interactive));
+        return Err(crate::app::FirstRunGuideError.into());
     }
     let is_api_key_auth = kind.is_api_key();
     let _resp: acp::AuthenticateResponse = acp_send(
@@ -905,7 +897,11 @@ pub async fn run_single_turn(
         Ok(is_api_key) => is_api_key,
         Err(e) => {
             report_startup_failure(&timer);
-            emitter.on_error(&e.to_string(), None);
+            if !(options.output_format == OutputFormat::Plain
+                && e.is::<crate::app::FirstRunGuideError>())
+            {
+                emitter.on_error(&e.to_string(), None);
+            }
             return Err(e);
         }
     };
