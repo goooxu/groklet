@@ -14,7 +14,18 @@
 - **Permission mode**: Auto-review (fast-path rules + LLM safety classifier)
 - **Inference protocol**: OpenAI Responses API (`/v1/responses`), supporting both API-key and keyless custom `base_url` endpoints with SSE streaming and automatic non-streaming fallback
 - **Pure-local core**: 17 local tools (`ReadFile`, `Write`, `SearchReplace`, `ListDir`, `Grep`, `Bash`, `TaskOutput`, `WaitTasks`, `KillTask`, `Monitor`, `Task`, `SendSubagentMessage`, `TodoWrite`, `UpdateGoal`, `AskUserQuestion`), local JSONL sessions, local Hooks, local Skills, and local Subagents
-- **Zero external service lock-in**: No telemetry/OTEL/Sentry, no OAuth/cloud sync, no SQLite/MCP/LSP/Git/Worktree/GUI dependencies, and no `protoc` required to build
+- **Zero external service lock-in**: No telemetry/OTEL/Sentry, no OAuth/cloud sync, no SQLite/MCP/LSP/Worktree/GUI or compile-time Git library (`git2`/`gix`) dependencies, and no `protoc` required to build *(only FreeHand mode optionally shells out to system `git` for `/rewind` snapshots)*
+
+## Quick install (Linux x86_64)
+
+Download the single self-contained binary from [GitHub Releases](https://github.com/goooxu/groklet/releases):
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/goooxu/groklet/releases/latest/download/groklet-x86_64-unknown-linux-gnu.tar.gz \
+  | tar -xz -C ~/.local/bin
+groklet --version
+```
 
 ## Building from source
 
@@ -39,13 +50,24 @@ Groklet stores configuration and local session history in `~/.groklet/` (overrid
 Example `~/.groklet/config.toml` for any OpenAI Responses API endpoint:
 
 ```toml
-[model]
-active = "my-model"
+[models]
+default = "my-model"
 
 [model.my-model]
 base_url = "https://api.example.com/v1"
 model = "my-model"
-api_key_env = "OPENAI_API_KEY"   # omit for keyless local/internal endpoints
+env_key = "OPENAI_API_KEY"       # omit for keyless local/internal endpoints
+# Or fetch short-lived tokens from a secret manager (1Password, pass, Keychain, etc.):
+# auth_provider = "vault"
+#
+# [auth_provider.vault]
+# command = "op"
+# args = ["read", "op://Private/OpenAI/credential"]
+# token_ttl_secs = 3600
+
+# Optional: switch default session manager to FreeHand mode
+# [session]
+# mode = "freehand"
 ```
 
 ## Usage
