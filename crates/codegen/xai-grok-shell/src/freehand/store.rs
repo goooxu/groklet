@@ -706,10 +706,16 @@ pub fn fork_session_with_options_in(
         explicit_id,
     )?;
 
-    // Copy snapshots.json (keeping same-cwd checkpoints); config.json was already written with
-    // updated workdir/model via create_session_in.
+    let src_cwd_norm = dunce::canonicalize(Path::new(&src_manifest.cwd))
+        .unwrap_or_else(|_| PathBuf::from(&src_manifest.cwd));
+    let dst_cwd_norm =
+        dunce::canonicalize(&effective_cwd).unwrap_or_else(|_| effective_cwd.clone());
+    let same_cwd = src_cwd_norm == dst_cwd_norm;
+
+    // Only copy snapshots.json when staying in the same working directory; snapshot commits
+    // live in a per-workdir git store and would be invalid in a different directory.
     let src_snaps = src_dir.join("snapshots.json");
-    if src_snaps.is_file() {
+    if same_cwd && src_snaps.is_file() {
         fs::copy(&src_snaps, new_dir.join("snapshots.json"))?;
     }
     // Re-render prompt.md so `{transcript_path}` points to the NEW forked session!
@@ -724,6 +730,12 @@ pub fn fork_session_with_options_in(
     let mut items = read_transcript_items(src_dir).unwrap_or_default();
     let mut messages = read_messages(src_dir);
     let mut meta = read_meta(src_dir);
+
+    if !same_cwd {
+        for m in &mut messages {
+            m.commit = None;
+        }
+    }
 
     if let Some(keep_users) = rewind_users {
         let drop_commit = messages.get(keep_users).and_then(|m| m.commit.clone());

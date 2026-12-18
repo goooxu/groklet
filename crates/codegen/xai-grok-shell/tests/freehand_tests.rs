@@ -606,6 +606,12 @@ fn fork_with_new_cwd_and_model_persists_to_disk() {
 
     let src = create_session_in(&root, &cwd1, &sample_endpoint(), true, Some("20261218-070000-src111"))
         .unwrap();
+    append_user_message_record(&src, "in proj1", 0, Some("deadbeef".into())).unwrap();
+    fs::write(
+        src.join("snapshots.json"),
+        r#"[{"commit":"deadbeef","label":"in proj1","time":1.0,"owner":"20261218-070000-src111"}]"#,
+    )
+    .unwrap();
     let forked = fork_session_with_options_in(
         &root,
         &src,
@@ -619,6 +625,11 @@ fn fork_with_new_cwd_and_model_persists_to_disk() {
     let manifest = read_manifest(&forked).unwrap();
     assert_eq!(manifest.cwd, cwd2.to_string_lossy());
     assert_eq!(manifest.project.as_deref(), Some(cwd2.to_string_lossy().as_ref()));
+    // Cross-cwd fork must NOT carry stale snapshots.json or old-workdir commit SHAs
+    assert!(!forked.join("snapshots.json").exists());
+    let forked_msgs = xai_grok_shell::freehand::store::read_messages(&forked);
+    assert_eq!(forked_msgs.len(), 1);
+    assert!(forked_msgs.first().unwrap().commit.is_none());
     let cfg: Value =
         serde_json::from_str(&fs::read_to_string(forked.join("config.json")).unwrap()).unwrap();
     assert_eq!(cfg.get("model").and_then(Value::as_str), Some("override-model-v2"));
