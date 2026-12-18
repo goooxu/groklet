@@ -407,8 +407,7 @@ fn auto_respond_to_permissions(
 }
 /// Error message when neither an API key nor a custom endpoint is configured.
 fn auth_required_message(_interactive: bool) -> String {
-    "No API key or custom model endpoint configured. Set XAI_API_KEY or configure [model.<name>] with base_url in ~/.grok/config.toml."
-        .to_string()
+    crate::app::FIRST_RUN_CONFIG_GUIDE.to_string()
 }
 /// The same backend switch the TUI applies; the shell unless another backend is enabled.
 async fn spawn_agent(

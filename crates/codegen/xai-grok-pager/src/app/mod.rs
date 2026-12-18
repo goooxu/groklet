@@ -22,6 +22,53 @@ pub(crate) mod deferred_subagent_finishes;
 pub use crate::link_opener;
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
+
+/// First-run configuration guide shown when neither an API key nor a custom model endpoint is configured.
+pub(crate) const FIRST_RUN_CONFIG_GUIDE: &str = "\
+No API key or model endpoint configured.
+
+Prong uses the OpenAI Responses API (/v1/responses). Choose one of the options below:
+
+1) API endpoint + environment variable key (Recommended)
+   Create ~/.prong/config.toml (or $PRONG_HOME/config.toml):
+
+     [models]
+     default = \"my-model\"
+
+     [model.my-model]
+     model = \"gpt-4.1\"
+     base_url = \"https://api.openai.com/v1\"
+     env_key = \"OPENAI_API_KEY\"
+
+   Then export OPENAI_API_KEY=\"sk-...\" and run `prong`.
+
+2) Keyless local / self-hosted endpoint (vLLM, SGLang, Ollama, internal server)
+   Omit `env_key` in ~/.prong/config.toml:
+
+     [models]
+     default = \"local\"
+
+     [model.local]
+     model = \"my-local-model\"
+     base_url = \"http://127.0.0.1:8000/v1\"
+
+3) Dynamic command credentials (1Password, pass, Keychain, SSO CLI — key never stored on disk)
+   Add an [auth_provider.<name>] table in ~/.prong/config.toml:
+
+     [auth_provider.vault]
+     command = \"pass\"
+     args = [\"show\", \"api/openai\"]
+     token_ttl_secs = 3600
+
+     [model.my-model]
+     model = \"my-model\"
+     base_url = \"https://api.example.com/v1\"
+     auth_provider = \"vault\"
+
+4) Quick start with xAI directly (no config.toml required)
+   export XAI_API_KEY=\"xai-...\" && prong
+
+Tip: Pass `--session-mode freehand` (or set `[session] mode = \"freehand\"`) for FreeHand-compatible sessions.";
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
 pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
@@ -1111,17 +1158,7 @@ pub async fn run(
             screen_mode,
         );
         crate::unified_log::flush_blocking().await;
-        anyhow::bail!(
-            "No API key or model endpoint configured.\n\n\
-             Configure a model in ~/.prong/config.toml (or $PRONG_HOME/config.toml), e.g.:\n\n\
-             \x20 [models]\n\
-             \x20 default = \"my-model\"\n\n\
-             \x20 [model.my-model]\n\
-             \x20 model = \"my-model\"\n\
-             \x20 base_url = \"https://api.example.com/v1\"\n\
-             \x20 env_key = \"OPENAI_API_KEY\"   # omit for keyless local endpoints\n\n\
-             Or export XAI_API_KEY before running `prong`."
-        );
+        anyhow::bail!("{FIRST_RUN_CONFIG_GUIDE}");
     }
     let agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
