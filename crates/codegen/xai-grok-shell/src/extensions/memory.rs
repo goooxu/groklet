@@ -414,35 +414,3 @@ async fn handle_rewrite(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     to_raw_response(&MemoryRewriteResponse { rewritten })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dream(
-        disposition: MemoryDreamDisposition,
-        observations: usize,
-        topics: usize,
-    ) -> MemoryDreamResponse {
-        MemoryDreamResponse {
-            disposition,
-            observation_count: observations,
-            topics_affected: topics,
-        }
-    }
-
-    #[test]
-    fn coalesced_dream_passes_keep_the_work_done() {
-        use MemoryDreamDisposition::*;
-        let merged = dream(Completed, 7, 3);
-        assert_eq!(merged.then(dream(NoWork, 0, 0)), merged);
-        assert_eq!(merged.then(dream(Completed, 2, 1)), dream(Completed, 9, 4));
-        assert_eq!(
-            merged.then(dream(RetryRequired, 2, 0)).disposition,
-            RetryRequired
-        );
-        assert_eq!(
-            dream(Cancelled, 0, 0).then(dream(NoWork, 0, 0)).disposition,
-            NoWork
-        );
-    }
-}

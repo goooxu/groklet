@@ -446,12 +446,6 @@ pub async fn set_render_mermaid(value: String) -> Result<()> {
     update_config(|cfg| cfg.ui.render_mermaid = Some(value)).await
 }
 
-/// Persist `[ui].hunk_tracker_mode` via `update_config`.
-/// Value is one of the canonical strings `agent_only` | `all_dirty` | `off`.
-/// Restart-required: the mode is read once at connect time.
-pub async fn set_hunk_tracker_mode(value: String) -> Result<()> {
-    update_config(|cfg| cfg.ui.hunk_tracker_mode = Some(value)).await
-}
 
 /// Persist `[ui].voice_capture_mode` via `update_config`.
 /// Value is one of the canonical strings `toggle` | `hold`.
@@ -495,11 +489,6 @@ pub async fn set_screen_mode(value: String) -> Result<()> {
     .await
 }
 
-/// Persist `[cli].show_tips` via `update_config`.
-/// Restart-required: `resolve_tips` reads this once at startup.
-pub async fn set_show_tips(value: bool) -> Result<()> {
-    update_config(|cfg| cfg.cli.show_tips = Some(value)).await
-}
 
 /// Persist `[cli].auto_update` via `update_config`.
 /// Restart-required: auto-update check fires once on startup.

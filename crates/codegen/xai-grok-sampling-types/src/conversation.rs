@@ -56,8 +56,8 @@ use serde::{Deserialize, Serialize};
 use crate::rs;
 use crate::tool_overrides::{ToolOverrides, WebSearchOptions, XSearchOptions, drop_empty};
 use crate::types::{
-    ChatCompletionRequest, ChatContentBlock, ChatRequestMessage, ChatResponseMessage, FinishReason,
-    ImageUrl, MessageContent, Role, ToolCallRequest, ToolChoice, ToolDefinition, TraceContext,
+    ChatRequestMessage, FinishReason,
+    Role, ToolDefinition, TraceContext,
     Usage,
 };
 
@@ -2243,17 +2243,11 @@ mod compaction_item_bridge_tests {
 #[path = "conversation/test_support.rs"]
 mod test_support;
 
-#[cfg(test)]
-#[path = "conversation/chat_completions_tests.rs"]
-mod chat_completions_tests;
 
 #[cfg(test)]
 #[path = "conversation/responses_tests.rs"]
 mod responses_tests;
 
-#[cfg(test)]
-#[path = "conversation/messages_tests.rs"]
-mod messages_tests;
 
 #[cfg(test)]
 mod tests {

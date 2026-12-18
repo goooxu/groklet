@@ -114,6 +114,3 @@ pub(crate) fn live_work_badges(agent: &AgentView) -> impl Iterator<Item = RowBad
     .filter_map(|(count, badge)| (count > 0).then_some(badge))
 }
 
-#[cfg(test)]
-#[path = "row_activity_tests.rs"]
-mod tests;

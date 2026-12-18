@@ -47,11 +47,6 @@ name = "md-table-test"
 path = "bin/md_table_test.rs"
 required-features = ["playground"]
 
-[[bin]]
-name = "md-mermaid-test"
-path = "bin/md_mermaid_test.rs"
-required-features = ["playground"]
-
 [features]
 default = []
 playground = ["dep:crossterm", "dep:xai-ratatui-textarea"]

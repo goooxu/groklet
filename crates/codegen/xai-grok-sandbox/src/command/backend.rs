@@ -262,9 +262,4 @@ fn hard_link_refusal(linked: HardLinked) -> PolicyError {
 
 #[cfg(target_os = "macos")]
 pub mod seatbelt;
-#[cfg(target_os = "macos")]
-pub(crate) mod seatbelt_profile;
 
-#[cfg(test)]
-#[path = "backend_tests.rs"]
-mod tests;

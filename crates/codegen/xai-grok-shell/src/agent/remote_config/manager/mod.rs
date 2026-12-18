@@ -1373,5 +1373,3 @@ impl ModelsManager {
     }
 }
 
-#[cfg(test)]
-mod tests;

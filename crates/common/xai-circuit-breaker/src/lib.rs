@@ -13,8 +13,6 @@
 mod breaker;
 mod clock;
 mod config;
-#[cfg(feature = "grpc")]
-mod grpc;
 mod observer;
 mod registry;
 mod retry_policy;
@@ -26,8 +24,6 @@ pub use breaker::CircuitBreaker;
 pub use clock::MockClock;
 pub use clock::{Clock, SystemClock};
 pub use config::{BreakerConfig, default_failure_codes, parse_failure_codes};
-#[cfg(feature = "grpc")]
-pub use grpc::GrpcRetryPolicy;
 pub use observer::{NoopObserver, Observer};
 pub use registry::CircuitBreakerRegistry;
 pub use retry_policy::{Disposition, RetryPolicy};

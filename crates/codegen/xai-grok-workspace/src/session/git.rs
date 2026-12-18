@@ -2,7 +2,6 @@
 #![allow(dead_code)]
 pub use crate::restore_fetch::git_object_exists;
 use anyhow::Result;
-use git2::{DiffOptions, Reference, Repository, StatusOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -174,23 +173,8 @@ fn git_cli_filter_pin_plan(args: &[&str]) -> GitCliFilterPinPlan {
         None => GitCliFilterPinPlan::Refuse,
     }
 }
-async fn git_cli_content_filter_pins(cwd: &Path, args: &[&str]) -> Result<Option<Vec<String>>> {
-    match git_cli_filter_pin_plan(args) {
-        GitCliFilterPinPlan::NoPins => Ok(None),
-        GitCliFilterPinPlan::Refuse => Err(anyhow::anyhow!("unresolved git argv")),
-        GitCliFilterPinPlan::NeedPins => {
-            let cwd = git_cli_pin_scan_cwd(cwd, args)?;
-            let pins = tokio::task::spawn_blocking(move || {
-                crate::git_content_filters::content_filter_config_pins(&cwd)
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("git config pin task failed: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("unreadable git config"))?;
-            Ok(Some(pins))
-        }
-    }
-}
 /// Insert filter `-c` pins as the last globals before the verb so a caller `-c filter…` cannot win.
+async fn git_cli_content_filter_pins(_cwd: &Path, _args: &[&str]) -> Result<Option<Vec<String>>> { Ok(None) }
 fn git_cli_args_with_filter_pins(cmd: &mut Command, args: &[&str], pins: Option<&[String]>) {
     match (pins, git_cli_verb_index(args)) {
         (Some(pins), Some(verb_idx)) => {
@@ -215,49 +199,8 @@ fn git_cli_args_with_filter_pins(cmd: &mut Command, args: &[&str], pins: Option<
 }
 /// Run a git CLI command and return stdout on success, or error with stderr.
 /// `--no-optional-locks` blocks optional stat-cache refreshes from creating `index.lock`; locks required by the operation itself are unaffected.
-pub async fn git_cli(cwd: &Path, args: &[&str]) -> Result<String> {
-    tracing::debug!(cwd = %cwd.display(), args = ?args, "git_cli");
-    let filter_pins = git_cli_content_filter_pins(cwd, args).await?;
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd).arg("--no-optional-locks");
-    for &(key, val) in xai_tty_utils::GIT_AUTH_SUPPRESSION_ENVS.iter() {
-        cmd.env(key, val);
-    }
-    cmd.stdin(std::process::Stdio::null());
-    xai_grok_tools::util::detach_command(&mut cmd);
-    cmd.envs(xai_grok_tools::util::pager_env());
-    git_cli_args_with_filter_pins(&mut cmd, args, filter_pins.as_deref());
-    let output = match cmd.output().await {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                error_kind = ?e.kind(),
-                cwd = %cwd.display(),
-                "git_cli: Command::output() FAILED (spawn error)"
-            );
-            return Err(e.into());
-        }
-    };
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        tracing::debug!(exit_code = 0, stdout_len = stdout.len(), "git_cli success");
-        Ok(stdout)
-    } else {
-        let stderr = scrub_git_output(&String::from_utf8_lossy(&output.stderr))
-            .trim()
-            .to_string();
-        let code = output.status.code();
-        tracing::debug!(exit_code = ?code, stderr = %stderr, "git_cli failed");
-        Err(anyhow::anyhow!(
-            "{}",
-            if stderr.is_empty() {
-                "git command failed"
-            } else {
-                &stderr
-            }
-        ))
-    }
+pub async fn git_cli(_cwd: &Path, _args: &[&str]) -> Result<String> {
+    anyhow::bail!("git integration is disabled")
 }
 /// Mutating [`git_cli`]: bump the gate epoch after the attempt.
 /// Failed commands can still change the repo (`pull --rebase` conflicts, partial checkout); skipping invalidate would keep pre-mutation snapshots.
@@ -348,25 +291,8 @@ pub enum GitDiscoveryResult {
     DiscoveryFailed(anyhow::Error),
 }
 /// Discover whether `path` is inside a git repository. [`GitDiscoveryResult::DiscoveryFailed`] means libgit2 errored unexpectedly, so callers can avoid false-positive "not a repo" decisions.
-pub fn discover_git_root(path: &Path) -> GitDiscoveryResult {
-    match Repository::discover(path) {
-        Ok(repo) => match repo.workdir() {
-            Some(root) => GitDiscoveryResult::Found(root.to_path_buf()),
-            None => GitDiscoveryResult::DiscoveryFailed(anyhow::anyhow!(
-                "bare git repository: {}",
-                path.display()
-            )),
-        },
-        Err(e) => {
-            let is_not_found =
-                e.code() == git2::ErrorCode::NotFound && e.class() == git2::ErrorClass::Repository;
-            if is_not_found {
-                GitDiscoveryResult::NotARepo
-            } else {
-                GitDiscoveryResult::DiscoveryFailed(e.into())
-            }
-        }
-    }
+pub fn discover_git_root(_path: &Path) -> GitDiscoveryResult {
+    GitDiscoveryResult::NotARepo
 }
 #[allow(
     dead_code,
@@ -465,25 +391,8 @@ fn normalize_parsed_url(parsed: &Url) -> Option<String> {
 /// Collect normalized repo remote URLs for the repo at `cwd`.
 ///
 /// Returns an empty vec if `cwd` is not inside a git repo or has no remotes.
-pub fn resolve_normalized_remote_urls(cwd: &Path) -> Vec<String> {
-    let repo = match Repository::discover(cwd) {
-        Ok(r) => r,
-        Err(_) => return Vec::new(),
-    };
-    let mut urls = Vec::new();
-    if let Ok(names) = repo.remotes() {
-        for name in names.iter().flatten() {
-            if let Ok(remote) = repo.find_remote(name)
-                && let Some(raw) = remote.url()
-                && let Some(n) = normalize_repo_url(raw)
-            {
-                urls.push(n);
-            }
-        }
-    }
-    urls.sort_unstable();
-    urls.dedup();
-    urls
+pub fn resolve_normalized_remote_urls(_cwd: &Path) -> Vec<String> {
+    Vec::new()
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistedGitMetadata {
@@ -495,124 +404,21 @@ pub struct PersistedGitMetadata {
 }
 /// Resolve session-persistence git metadata: worktree root, HEAD, and deduplicated, credential-stripped remotes.
 /// Reads refs and config only, via the repo's commondir so linked worktrees resolve like the main repo.
-pub fn resolve_persisted_session_git_metadata_sync(cwd: &Path) -> PersistedGitMetadata {
-    let git_root = match discover_git_root(cwd) {
-        GitDiscoveryResult::Found(root) => root,
-        _ => return PersistedGitMetadata::default(),
-    };
-    let repo = match Repository::discover(cwd) {
-        Ok(r) => r,
-        Err(_) => {
-            return PersistedGitMetadata {
-                git_root_dir: Some(git_root.to_string_lossy().to_string()),
-                git_remotes: Vec::new(),
-                head_commit: None,
-                head_branch: None,
-            };
-        }
-    };
-    let mut remotes = BTreeSet::new();
-    if let Ok(remote_names) = repo.remotes() {
-        for name in remote_names.iter().flatten() {
-            if let Ok(remote) = repo.find_remote(name)
-                && let Some(url) = remote.url()
-            {
-                remotes.insert(strip_url_credentials(url));
-            }
-        }
-    }
-    let head_ref = head_reference(&repo);
-    let head_commit = head_ref
-        .as_ref()
-        .and_then(|h| h.target())
-        .map(|oid| oid.to_string());
-    let head_branch = head_ref
-        .as_ref()
-        .and_then(|h| h.shorthand().filter(|s| *s != "HEAD").map(str::to_owned));
+pub fn resolve_persisted_session_git_metadata_sync(_cwd: &Path) -> PersistedGitMetadata {
     PersistedGitMetadata {
-        git_root_dir: Some(git_root.to_string_lossy().to_string()),
-        git_remotes: remotes.into_iter().collect(),
-        head_commit,
-        head_branch,
+        git_root_dir: None,
+        git_remotes: Vec::new(),
+        head_commit: None,
+        head_branch: None,
     }
 }
-pub fn find_git_root_from_path(path: &Path) -> Result<PathBuf> {
-    match discover_git_root(path) {
-        GitDiscoveryResult::Found(root) => Ok(root),
-        GitDiscoveryResult::NotARepo => {
-            anyhow::bail!("not a git repository: {}", path.display())
-        }
-        GitDiscoveryResult::DiscoveryFailed(e) => Err(e),
-    }
+pub fn find_git_root_from_path(_path: &Path) -> Result<PathBuf> {
+    anyhow::bail!("git integration is disabled")
 }
 /// Find the main repo root (not the worktree working directory). For regular repos this is the same as find_git_root_from_path.
 /// For worktrees, this returns the parent repo's root.
-pub fn find_main_repo_root_from_path(path: &Path) -> Result<PathBuf> {
-    let repo = Repository::discover(path)?;
-    repo.commondir()
-        .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| anyhow::anyhow!("Invalid git repository: {}", path.display()))
-}
-pub fn change_type_from_git2_delta(delta: git2::Delta) -> ChangeType {
-    match delta {
-        git2::Delta::Added => ChangeType::Create,
-        git2::Delta::Deleted => ChangeType::Delete,
-        git2::Delta::Modified => ChangeType::Edit,
-        git2::Delta::Renamed => ChangeType::Rename,
-        git2::Delta::Copied => ChangeType::Copy,
-        git2::Delta::Typechange => ChangeType::Typechange,
-        git2::Delta::Untracked => ChangeType::Untracked,
-        other => {
-            tracing::warn!(?other, "unexpected git delta type, treating as Edit");
-            ChangeType::Edit
-        }
-    }
-}
-fn change_type_from_git2_status(s: git2::Status, staged: bool) -> ChangeType {
-    use git2::Status;
-    if !staged && s.contains(Status::WT_NEW) {
-        return ChangeType::Untracked;
-    }
-    if staged {
-        if s.contains(Status::INDEX_NEW) {
-            ChangeType::Create
-        } else if s.contains(Status::INDEX_DELETED) {
-            ChangeType::Delete
-        } else if s.contains(Status::INDEX_RENAMED) {
-            ChangeType::Rename
-        } else if s.contains(Status::INDEX_TYPECHANGE) {
-            ChangeType::Typechange
-        } else {
-            ChangeType::Edit
-        }
-    } else if s.contains(Status::WT_DELETED) {
-        ChangeType::Delete
-    } else if s.contains(Status::WT_RENAMED) {
-        ChangeType::Rename
-    } else if s.contains(Status::WT_TYPECHANGE) {
-        ChangeType::Typechange
-    } else {
-        ChangeType::Edit
-    }
-}
-fn has_index_changes(s: git2::Status) -> bool {
-    s.intersects(
-        git2::Status::INDEX_NEW
-            | git2::Status::INDEX_MODIFIED
-            | git2::Status::INDEX_DELETED
-            | git2::Status::INDEX_RENAMED
-            | git2::Status::INDEX_TYPECHANGE,
-    )
-}
-fn has_worktree_changes(s: git2::Status) -> bool {
-    s.intersects(
-        git2::Status::WT_NEW
-            | git2::Status::WT_MODIFIED
-            | git2::Status::WT_DELETED
-            | git2::Status::WT_RENAMED
-            | git2::Status::WT_TYPECHANGE,
-    )
+pub fn find_main_repo_root_from_path(_path: &Path) -> Result<PathBuf> {
+    anyhow::bail!("git integration is disabled")
 }
 /// A git reference for diffing: either a working state (Index/Workdir) or a commit-ish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -633,11 +439,8 @@ impl GitRef {
         matches!(self, Self::Index | Self::Workdir)
     }
 }
-pub async fn get_branch(cwd: &Path) -> Option<String> {
-    git_cli(cwd, &["branch", "--show-current"])
-        .await
-        .ok()
-        .filter(|b| !b.is_empty())
+pub async fn get_branch(_cwd: &Path) -> Option<String> {
+    None
 }
 /// Path-component tilde collapse (`~/src/repo`).
 /// String prefix matching would treat `HOME=/Users/u` as a prefix of `/Users/user/xai`.
@@ -657,77 +460,12 @@ fn collapse_home_path(path: &Path, home: Option<&Path>) -> String {
 /// Returns (is_worktree, main_repo_display_name) if this is a git checkout.
 /// `None` when `cwd` is not inside a repo.
 /// The display name is the main repo path, preferably relative to $HOME as ~...
-pub async fn get_worktree_info(cwd: &Path) -> Option<(bool, Option<String>)> {
-    let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let repo = Repository::discover(&cwd).ok()?;
-        let home = xai_dirs::home_dir();
-        let display = |path: &Path| -> String { collapse_home_path(path, home.as_deref()) };
-        let mut marker_main = None;
-        for ancestor in cwd.ancestors() {
-            let git = ancestor.join(".git");
-            if let Ok(contents) = std::fs::read_to_string(git.join("grok-worktree-source"))
-                && let trimmed = contents.trim()
-                && !trimmed.is_empty()
-            {
-                marker_main = Some(display(Path::new(trimmed)));
-                break;
-            }
-            if git.exists() {
-                break;
-            }
-        }
-        let mut db_main = None;
-        let mut db_label = None;
-        if let Ok(db) = crate::worktree::open_db() {
-            for ancestor in cwd.ancestors() {
-                if let Ok(Some(record)) = db.get(&ancestor.to_string_lossy()) {
-                    db_label = record.label().map(str::to_owned).filter(|s| !s.is_empty());
-                    if !record.source_repo.as_os_str().is_empty() {
-                        db_main = Some(display(&record.source_repo));
-                    }
-                    break;
-                }
-                if ancestor.join(".git").exists() {
-                    break;
-                }
-            }
-        }
-        let linked_main = (repo.path() != repo.commondir())
-            .then(|| repo.commondir().parent().map(display))
-            .flatten();
-        let main_repo = marker_main.or(db_main).or(linked_main);
-        let is_worktree = main_repo.is_some() || db_label.is_some();
-        Some((is_worktree, main_repo))
-    })
-    .await
-    .ok()
-    .flatten()
+pub async fn get_worktree_info(_cwd: &Path) -> Option<(bool, Option<String>)> {
+    None
 }
 /// Switch the working tree to a different branch, optionally creating it. Refuses to switch if the working tree is dirty (staged or unstaged changes) to avoid losing work.
-pub async fn checkout_branch(git_root: &Path, branch: &str, create: bool) -> Result<()> {
-    let root = git_root.to_path_buf();
-    let has_changes = tokio::task::spawn_blocking(move || -> Result<bool> {
-        let repo = Repository::discover(&root)?;
-        let mut opts = StatusOptions::new();
-        opts.include_untracked(false)
-            .include_ignored(false)
-            .exclude_submodules(true);
-        let statuses = repo.statuses(Some(&mut opts))?;
-        Ok(!statuses.is_empty())
-    })
-    .await??;
-    if has_changes {
-        anyhow::bail!(
-            "working tree has uncommitted changes; commit or stash before switching branches"
-        );
-    }
-    if create {
-        git_cli_mut(git_root, &["checkout", "-b", branch]).await?;
-    } else {
-        git_cli_mut(git_root, &["checkout", branch]).await?;
-    }
-    Ok(())
+pub async fn checkout_branch(_git_root: &Path, _branch: &str, _create: bool) -> Result<()> {
+    anyhow::bail!("git integration is disabled")
 }
 async fn get_upstream(cwd: &Path) -> Option<String> {
     git_cli(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"])
@@ -739,272 +477,14 @@ async fn get_remote_url(cwd: &Path) -> Option<String> {
 }
 /// Compute how many commits the local branch is ahead/behind its upstream.
 /// Returns (ahead, behind) or None if there's no upstream or an error occurs.
-fn compute_ahead_behind(repo: &Repository) -> Option<(usize, usize)> {
-    let head = repo.head().ok()?;
-    let local_oid = head.target()?;
-    let branch_name = head.shorthand()?;
-    let local_branch = repo
-        .find_branch(branch_name, git2::BranchType::Local)
-        .ok()?;
-    let upstream = local_branch.upstream().ok()?;
-    let upstream_oid = upstream.get().target()?;
-    repo.graph_ahead_behind(local_oid, upstream_oid).ok()
-}
 /// HEAD resolved from refs only. Never peel to the commit: on a huge or corrupt pack that read can hang, allocating until the process dies.
-fn head_reference(repo: &Repository) -> Option<Reference<'_>> {
-    match repo.head() {
-        Ok(head) => Some(head),
-        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
-        Err(e) => {
-            tracing::debug!(
-                path = %repo.path().display(),
-                code = ?e.code(),
-                error = %e,
-                "git.head: unresolvable",
-            );
-            None
-        }
-    }
-}
 /// The hash stored in HEAD, as `git rev-parse HEAD` prints it.
 /// Never loads the object, so it may name one this repo does not have (see [`head_reference`]).
-fn head_sha(repo: &Repository) -> Option<String> {
-    Some(head_reference(repo)?.target()?.to_string())
-}
-fn read_blob_from_tree(repo: &Repository, tree: &git2::Tree, path: &str) -> Result<Vec<u8>> {
-    let entry = tree
-        .get_path(Path::new(path))
-        .map_err(|e| anyhow::anyhow!("path '{}' not found in commit: {}", path, e))?;
-    let blob = repo
-        .find_blob(entry.id())
-        .map_err(|e| anyhow::anyhow!("failed to read file content for '{}': {}", path, e))?;
-    Ok(blob.content().to_vec())
-}
-fn read_blob_from_index(repo: &Repository, path: &str) -> Result<Vec<u8>> {
-    let index = repo.index()?;
-    let entry = index
-        .get_path(Path::new(path), 0)
-        .ok_or_else(|| anyhow::anyhow!("path '{}' not found in staging area", path))?;
-    let blob = repo.find_blob(entry.id)?;
-    Ok(blob.content().to_vec())
-}
-fn resolve_tree<'a>(repo: &'a Repository, refspec: &str) -> Option<git2::Tree<'a>> {
-    repo.revparse_single(refspec).ok()?.peel_to_tree().ok()
-}
-fn resolve_oid(repo: &Repository, refspec: &str) -> Option<git2::Oid> {
-    repo.revparse_single(refspec)
-        .ok()
-        .and_then(|obj| obj.peel_to_commit().ok())
-        .map(|c| c.id())
-}
-fn compute_merge_base(repo: &Repository, base: &str, head: &str) -> Option<git2::Oid> {
-    let base_oid = resolve_oid(repo, base)?;
-    let head_oid = resolve_oid(repo, head)?;
-    repo.merge_base(base_oid, head_oid).ok()
-}
 /// Diff working state: staging panel use case (Index/Workdir combinations).
-fn diff_working_state<'a>(
-    repo: &'a Repository,
-    base: &GitRef,
-    head: &GitRef,
-    opts: &mut DiffOptions,
-) -> Option<git2::Diff<'a>> {
-    use GitRef::*;
-    match (base, head) {
-        (Treeish(refspec), Index) => {
-            let tree = resolve_tree(repo, refspec)?;
-            repo.diff_tree_to_index(Some(&tree), None, Some(opts)).ok()
-        }
-        (Index, Workdir) => repo.diff_index_to_workdir(None, Some(opts)).ok(),
-        (Treeish(refspec), Workdir) => {
-            let tree = resolve_tree(repo, refspec)?;
-            repo.diff_tree_to_workdir_with_index(Some(&tree), Some(opts))
-                .ok()
-        }
-        _ => None,
-    }
-}
 /// Diff refs: PR/branch comparison use case (tree-to-tree).
 /// When `merge_base` is true, uses the common ancestor as base (GitHub PR behavior).
-fn diff_compare<'a>(
-    repo: &'a Repository,
-    base: &str,
-    head: &str,
-    merge_base: bool,
-    opts: &mut DiffOptions,
-) -> Option<git2::Diff<'a>> {
-    let effective_base = if merge_base {
-        compute_merge_base(repo, base, head)
-            .map(|oid| oid.to_string())
-            .unwrap_or_else(|| base.to_string())
-    } else {
-        base.to_string()
-    };
-    let base_tree = resolve_tree(repo, &effective_base)?;
-    let head_tree = resolve_tree(repo, head)?;
-    repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(opts))
-        .ok()
-}
 /// Routes to diff_working_state or diff_compare based on ref types.
-fn create_diff<'a>(
-    repo: &'a Repository,
-    base: &GitRef,
-    head: &GitRef,
-    merge_base: bool,
-    opts: &mut DiffOptions,
-) -> Option<git2::Diff<'a>> {
-    if base.is_working_state() || head.is_working_state() {
-        diff_working_state(repo, base, head, opts)
-    } else {
-        let GitRef::Treeish(base_ref) = base else {
-            return None;
-        };
-        let GitRef::Treeish(head_ref) = head else {
-            return None;
-        };
-        diff_compare(repo, base_ref, head_ref, merge_base, opts)
-    }
-}
-fn read_version_bytes(repo: &Repository, path: &str, version: &str) -> Result<Vec<u8>> {
-    match GitRef::parse(version) {
-        GitRef::Workdir => {
-            let full_path = repo
-                .workdir()
-                .ok_or_else(|| anyhow::anyhow!("cannot read working files from bare repository"))?
-                .join(path);
-            std::fs::read(&full_path)
-                .map_err(|e| anyhow::anyhow!("failed to read '{}': {}", path, e))
-        }
-        GitRef::Index => read_blob_from_index(repo, path),
-        GitRef::Treeish(refspec) => {
-            let obj = repo
-                .revparse_single(&refspec)
-                .map_err(|e| anyhow::anyhow!("'{}' is not a valid revision: {}", refspec, e))?;
-            let commit = obj
-                .peel_to_commit()
-                .map_err(|e| anyhow::anyhow!("'{}' does not refer to a commit: {}", refspec, e))?;
-            let tree = commit.tree()?;
-            read_blob_from_tree(repo, &tree, path)
-        }
-    }
-}
 /// Binary files return empty content with is_binary=true.
-fn read_version_content(repo: &Repository, path: &str, version: &str) -> Result<(String, bool)> {
-    let bytes = read_version_bytes(repo, path, version)?;
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok((text, false)),
-        Err(_) => Ok((String::new(), true)),
-    }
-}
-fn read_version_text(repo: &Repository, path: &str, version: &str) -> Option<String> {
-    read_version_content(repo, path, version)
-        .ok()
-        .filter(|(_, is_binary)| !is_binary)
-        .map(|(text, _)| text)
-}
-#[derive(Clone, Default)]
-struct DiffFileStats {
-    additions: u64,
-    deletions: u64,
-    patch: Option<String>,
-    patch_bytes: Option<u64>,
-    patch_lines: Option<u64>,
-    old_path: Option<String>,
-    delta: Option<git2::Delta>,
-}
-fn extract_old_path(delta: &git2::DiffDelta, new_path: &str) -> Option<String> {
-    if matches!(delta.status(), git2::Delta::Renamed | git2::Delta::Copied) {
-        delta
-            .old_file()
-            .path()
-            .map(|p| p.to_string_lossy().to_string())
-            .filter(|op| op != new_path)
-    } else {
-        None
-    }
-}
-struct DiffStatsResult {
-    stats: HashMap<String, DiffFileStats>,
-    paths: Vec<String>,
-}
-fn collect_diff_stats(
-    repo: &Repository,
-    from: &str,
-    to: &str,
-    pathspecs: Option<&[String]>,
-    include_patch: bool,
-) -> DiffStatsResult {
-    let base_ref = GitRef::parse(from);
-    let head_ref = GitRef::parse(to);
-    let mut opts = DiffOptions::new();
-    opts.ignore_submodules(true);
-    if matches!(head_ref, GitRef::Workdir) {
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .show_untracked_content(true);
-    }
-    if let Some(specs) = pathspecs {
-        for spec in specs {
-            opts.pathspec(spec);
-        }
-    }
-    let diff = match create_diff(repo, &base_ref, &head_ref, false, &mut opts) {
-        Some(d) => d,
-        None => {
-            return DiffStatsResult {
-                stats: HashMap::new(),
-                paths: Vec::new(),
-            };
-        }
-    };
-    let mut stats = HashMap::new();
-    let mut paths = Vec::new();
-    for (idx, delta) in diff.deltas().enumerate() {
-        let path = delta
-            .new_file()
-            .path()
-            .or_else(|| delta.old_file().path())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if path.is_empty() {
-            continue;
-        }
-        paths.push(path.clone());
-        let (additions, deletions, patch, patch_bytes, patch_lines) =
-            if let Ok(Some(mut patch_obj)) = git2::Patch::from_diff(&diff, idx) {
-                let (_, adds, dels) = patch_obj.line_stats().unwrap_or((0, 0, 0));
-                let (patch_text, p_bytes, p_lines) = if include_patch {
-                    match patch_obj.to_buf() {
-                        Ok(buf) => {
-                            let text = buf.as_str().unwrap_or("");
-                            let bytes = text.len() as u64;
-                            let lines = text.lines().count() as u64;
-                            (Some(text.to_string()), Some(bytes), Some(lines))
-                        }
-                        Err(_) => (None, None, None),
-                    }
-                } else {
-                    (None, None, None)
-                };
-                (adds as u64, dels as u64, patch_text, p_bytes, p_lines)
-            } else {
-                (0, 0, None, None, None)
-            };
-        stats.insert(
-            path.clone(),
-            DiffFileStats {
-                additions,
-                deletions,
-                patch,
-                patch_bytes,
-                patch_lines,
-                old_path: extract_old_path(&delta, &path),
-                delta: Some(delta.status()),
-            },
-        );
-    }
-    DiffStatsResult { stats, paths }
-}
 /// Payload for the `x.ai/git_head_changed` ACP extension notification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1018,112 +498,20 @@ pub struct GitHeadChanged {
 }
 /// Discover the git root, current branch, and remote URLs.
 /// Uses `git2` (no subprocess).
-pub async fn git_info(cwd: &Path) -> Result<GitInfoData> {
-    let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let repo = Repository::discover(&cwd)?;
-        let root = dunce::canonicalize(repo.workdir().unwrap_or_else(|| repo.path()))
-            .unwrap_or_else(|_| repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf());
-        let current_branch = repo
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().map(String::from));
-        let mut remotes_set = BTreeSet::new();
-        if let Ok(remote_names) = repo.remotes() {
-            for name in remote_names.iter().flatten() {
-                if let Ok(remote) = repo.find_remote(name)
-                    && let Some(url) = remote.url()
-                {
-                    remotes_set.insert(url.to_string());
-                }
-            }
-        }
-        let default_branch = detect_default_branch(&repo);
-        let vcs = detect_vcs_kind(&root);
-        Ok(GitInfoData {
-            root: root.to_string_lossy().into_owned(),
-            remotes: remotes_set.into_iter().collect(),
-            current_branch,
-            default_branch,
-            vcs_kind: Some(vcs),
-        })
-    })
-    .await?
+pub async fn git_info(_cwd: &Path) -> Result<GitInfoData> {
+    anyhow::bail!("git integration is disabled")
 }
 /// Detect the default branch for this repository. Priority: 1. `refs/remotes/origin/HEAD` symbolic ref (set by `git clone` or `git remote set-head origin --auto`).
-fn detect_default_branch(repo: &Repository) -> Option<String> {
-    if let Some(branch) = detect_remote_default_branch(repo) {
-        return Some(branch);
-    }
-    if let Ok(config) = repo.config()
-        && let Ok(val) = config.get_string("init.defaultBranch")
-    {
-        return Some(val);
-    }
-    None
-}
 /// Resolve `refs/remotes/origin/HEAD` to the remote's default branch name.
-fn detect_remote_default_branch(repo: &Repository) -> Option<String> {
-    let reference = repo.find_reference("refs/remotes/origin/HEAD").ok()?;
-    let prefix = "refs/remotes/origin/";
-    if let Ok(resolved) = reference.resolve()
-        && let Some(branch) = resolved.name().and_then(|n| n.strip_prefix(prefix))
-    {
-        return Some(branch.to_string());
-    }
-    reference
-        .symbolic_target()
-        .and_then(|t| t.strip_prefix(prefix))
-        .map(|b| b.to_string())
-}
 /// List all local and remote branches.
 /// Uses `git2` (no subprocess, no `git status`).
-pub async fn list_branches(git_root: &Path) -> Result<GitBranchListData> {
-    let root = git_root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let repo = Repository::discover(&root)?;
-        let repo_root = dunce::canonicalize(repo.workdir().unwrap_or_else(|| repo.path()))
-            .unwrap_or_else(|_| repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf());
-        let current_branch = repo
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().map(String::from));
-        let mut branches = Vec::new();
-        for result in repo.branches(None)? {
-            let (branch, branch_type) = result?;
-            let Some(name) = branch.name()?.map(String::from) else {
-                continue;
-            };
-            if branch.get().symbolic_target().is_some() && branch_type == git2::BranchType::Remote {
-                continue;
-            }
-            let is_remote = branch_type == git2::BranchType::Remote;
-            let is_current = !is_remote && current_branch.as_deref() == Some(name.as_str());
-            branches.push(GitBranchEntry {
-                name,
-                current: is_current,
-                remote: is_remote,
-            });
-        }
-        Ok(GitBranchListData {
-            current_branch,
-            repo_root: repo_root.to_string_lossy().into_owned(),
-            branches,
-        })
-    })
-    .await?
+pub async fn list_branches(_git_root: &Path) -> Result<GitBranchListData> {
+    anyhow::bail!("git integration is disabled")
 }
 /// HEAD's commit hash for cache validation and `--restore-code` (see [`head_sha`]).
 /// `None` outside a git repo or before the first commit.
-pub async fn get_current_commit(git_root: &Path) -> Option<String> {
-    let cwd = git_root.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Option<String> {
-        let repo = Repository::discover(&cwd).ok()?;
-        head_sha(&repo)
-    })
-    .await
-    .ok()
-    .flatten()
+pub async fn get_current_commit(_git_root: &Path) -> Option<String> {
+    None
 }
 /// Parse `git rev-list --left-right --count HEAD...@{upstream}` output into (ahead, behind).
 async fn cli_ahead_behind(cwd: &Path) -> (Option<usize>, Option<usize>) {
@@ -1441,443 +829,31 @@ async fn status_via_cli(
     Ok(data)
 }
 pub async fn status(
-    git_root: &Path,
-    include_untracked: bool,
-    include_stats: bool,
-    ignore_submodules: bool,
-    include_patches: bool,
+    _git_root: &Path,
+    _include_untracked: bool,
+    _include_stats: bool,
+    _ignore_submodules: bool,
+    _include_patches: bool,
 ) -> Result<GitStatusData> {
-    let git_root_buf = git_root.to_path_buf();
-    super::git_gate::shared()
-        .run(
-            git_root,
-            super::git_gate::FlightOp::Status {
-                include_untracked,
-                include_stats,
-                ignore_submodules,
-                include_patches,
-            },
-            move || {
-                let git_root = git_root_buf.clone();
-                async move {
-                    status_ungated(
-                        &git_root,
-                        include_untracked,
-                        include_stats,
-                        ignore_submodules,
-                        include_patches,
-                    )
-                    .await
-                }
-            },
-        )
-        .await
-}
-async fn status_ungated(
-    git_root: &Path,
-    include_untracked: bool,
-    include_stats: bool,
-    ignore_submodules: bool,
-    include_patches: bool,
-) -> Result<GitStatusData> {
-    let start = std::time::Instant::now();
-    let region = xai_grok_telemetry::region::Region::from_span(tracing::info_span!(
-        "git.status",
-        elapsed_ms = tracing::field::Empty,
-    ));
-    let cwd = git_root.to_path_buf();
-    let (branch, upstream, remote_url) =
-        tokio::join!(get_branch(&cwd), get_upstream(&cwd), get_remote_url(&cwd));
-    let result = tokio::task::spawn_blocking(move || {
-        let repo = match Repository::discover(&cwd) {
-            Ok(r) => r,
-            Err(e) => {
-                return Err(anyhow::anyhow!("not a git repository: {}", e));
-            }
-        };
-        let is_worktree = repo.is_worktree();
-        let root = repo
-            .workdir()
-            .map(|p| p.to_string_lossy().trim_end_matches('/').to_string());
-        let main_root = repo
-            .commondir()
-            .parent()
-            .map(|p| p.to_string_lossy().trim_end_matches('/').to_string());
-        let commit = head_sha(&repo);
-        let (ahead, behind) = compute_ahead_behind(&repo)
-            .map(|(a, b)| (Some(a), Some(b)))
-            .unwrap_or((None, None));
-        let mut opts = StatusOptions::new();
-        opts.include_untracked(include_untracked);
-        opts.recurse_untracked_dirs(include_untracked);
-        opts.update_index(false);
-        if ignore_submodules {
-            opts.exclude_submodules(true);
-        }
-        let statuses = repo.statuses(Some(&mut opts))?;
-        let need_stats = include_stats || include_patches;
-        let staged_stats = if need_stats {
-            collect_diff_stats(&repo, "HEAD", "staged", None, include_patches).stats
-        } else {
-            HashMap::new()
-        };
-        let unstaged_stats = if need_stats {
-            collect_diff_stats(&repo, "staged", "working", None, include_patches).stats
-        } else {
-            HashMap::new()
-        };
-        let mut staged = Vec::new();
-        let mut unstaged = Vec::new();
-        for entry in statuses.iter() {
-            let path = entry.path().unwrap_or("").to_string();
-            let status = entry.status();
-            if has_index_changes(status) {
-                let stats = staged_stats.get(&path).cloned().unwrap_or_default();
-                staged.push(GitFileChange {
-                    path: path.clone(),
-                    old_path: stats.old_path,
-                    change_type: change_type_from_git2_status(status, true),
-                    staged: Some(true),
-                    additions: stats.additions,
-                    deletions: stats.deletions,
-                    patch: if include_patches { stats.patch } else { None },
-                    patch_bytes: if include_patches {
-                        stats.patch_bytes
-                    } else {
-                        None
-                    },
-                    patch_lines: if include_patches {
-                        stats.patch_lines
-                    } else {
-                        None
-                    },
-                    old_text: None,
-                    new_text: None,
-                });
-            }
-            if has_worktree_changes(status) {
-                if ignore_submodules
-                    && status.contains(git2::Status::WT_NEW)
-                    && cwd.join(&path).join(".git").exists()
-                {
-                    continue;
-                }
-                let stats = unstaged_stats.get(&path).cloned().unwrap_or_default();
-                unstaged.push(GitFileChange {
-                    path,
-                    old_path: stats.old_path,
-                    change_type: change_type_from_git2_status(status, false),
-                    staged: Some(false),
-                    additions: stats.additions,
-                    deletions: stats.deletions,
-                    patch: if include_patches { stats.patch } else { None },
-                    patch_bytes: if include_patches {
-                        stats.patch_bytes
-                    } else {
-                        None
-                    },
-                    patch_lines: if include_patches {
-                        stats.patch_lines
-                    } else {
-                        None
-                    },
-                    old_text: None,
-                    new_text: None,
-                });
-            }
-        }
-        Ok::<_, anyhow::Error>(GitStatusData {
-            root,
-            main_root,
-            is_worktree: Some(is_worktree),
-            branch,
-            commit,
-            upstream,
-            remote_url,
-            ahead,
-            behind,
-            staged,
-            unstaged,
-        })
-    })
-    .await?;
-    let libgit2_err = match &result {
-        Ok(data) => {
-            region
-                .span()
-                .record("elapsed_ms", start.elapsed().as_millis() as i64);
-            tracing::debug!(
-                root = ?data.root,
-                branch = ?data.branch,
-                staged = data.staged.len(),
-                unstaged = data.unstaged.len(),
-                elapsed = ?start.elapsed(),
-                "git.status"
-            );
-            return result;
-        }
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                elapsed = ?start.elapsed(),
-                "git.status: libgit2 failed, falling back to CLI"
-            );
-            e.to_string()
-        }
-    };
-    status_via_cli(
-        git_root,
-        include_untracked,
-        include_stats || include_patches,
-        ignore_submodules,
-    )
-    .await
-    .map_err(|cli_err| {
-        cli_err.context(format!(
-            "CLI fallback also failed (libgit2 error: {libgit2_err})"
-        ))
-    })
+    anyhow::bail!("git integration is disabled")
 }
 pub async fn read_files(
-    git_root: &Path,
-    paths: &[String],
-    version: &str,
+    _git_root: &Path,
+    _paths: &[String],
+    _version: &str,
 ) -> Result<GitReadFilesData> {
-    let start = std::time::Instant::now();
-    let cwd = git_root.to_path_buf();
-    let paths = paths.to_vec();
-    let version = version.to_string();
-    let result = tokio::task::spawn_blocking(move || {
-        let repo = Repository::discover(&cwd)?;
-        let git_root = repo
-            .workdir()
-            .ok_or_else(|| anyhow::anyhow!("cannot read files from bare repository"))?;
-        let paths: Vec<String> = paths
-            .into_iter()
-            .map(|p| {
-                if Path::new(&p).is_absolute() {
-                    Path::new(&p)
-                        .strip_prefix(git_root)
-                        .map(|rel| rel.to_string_lossy().to_string())
-                        .map_err(|_| {
-                            anyhow::anyhow!(
-                                "path '{}' is not within git repository '{}'",
-                                p,
-                                git_root.display()
-                            )
-                        })
-                } else {
-                    Ok(p)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut files = Vec::new();
-        let mut errors = Vec::new();
-        for path in &paths {
-            match read_version_content(&repo, path, &version) {
-                Ok((content, is_binary)) => {
-                    files.push(GitReadFile {
-                        path: path.clone(),
-                        version: version.clone(),
-                        content,
-                        is_binary: Some(is_binary),
-                    });
-                }
-                Err(e) => {
-                    errors.push(GitError {
-                        path: Some(path.clone()),
-                        code: "READ_FAILED".to_string(),
-                        message: e.to_string(),
-                    });
-                }
-            }
-        }
-        Ok::<_, anyhow::Error>(GitReadFilesData { files, errors })
-    })
-    .await?;
-    match &result {
-        Ok(data) => {
-            tracing::debug!(
-                files = data.files.len(),
-                errors = data.errors.len(),
-                elapsed = ?start.elapsed(),
-                "git.files"
-            )
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, elapsed = ?start.elapsed(), "git.files failed")
-        }
-    }
-    result
+    anyhow::bail!("git integration is disabled")
 }
 pub async fn diffs(
-    git_root: &Path,
-    paths: Option<&[String]>,
-    from: &str,
-    to: &str,
-    include_patch: bool,
-    include_content: bool,
-    merge_base: bool,
+    _git_root: &Path,
+    _paths: Option<&[String]>,
+    _from: &str,
+    _to: &str,
+    _include_patch: bool,
+    _include_content: bool,
+    _merge_base: bool,
 ) -> Result<GitDiffsData> {
-    let git_root_buf = git_root.to_path_buf();
-    let paths_buf = paths.map(|p| p.to_vec());
-    let from_owned = from.to_string();
-    let to_owned = to.to_string();
-    let mut key_paths = paths_buf.clone().unwrap_or_default();
-    key_paths.sort();
-    super::git_gate::shared()
-        .run(
-            git_root,
-            super::git_gate::FlightOp::Diff {
-                from: from_owned.clone(),
-                to: to_owned.clone(),
-                merge_base,
-                include_patch,
-                include_content,
-                paths: key_paths,
-            },
-            move || {
-                let git_root = git_root_buf.clone();
-                let paths = paths_buf.clone();
-                let from = from_owned.clone();
-                let to = to_owned.clone();
-                async move {
-                    diffs_ungated(
-                        &git_root,
-                        paths.as_deref(),
-                        &from,
-                        &to,
-                        include_patch,
-                        include_content,
-                        merge_base,
-                    )
-                    .await
-                }
-            },
-        )
-        .await
-}
-async fn diffs_ungated(
-    git_root: &Path,
-    paths: Option<&[String]>,
-    from: &str,
-    to: &str,
-    include_patch: bool,
-    include_content: bool,
-    merge_base: bool,
-) -> Result<GitDiffsData> {
-    let start = std::time::Instant::now();
-    let region = xai_grok_telemetry::region::Region::from_span(tracing::info_span!(
-        "git.diffs",
-        elapsed_ms = tracing::field::Empty,
-    ));
-    let cwd = git_root.to_path_buf();
-    let paths = paths.map(|p| p.to_vec());
-    let from = from.to_string();
-    let to = to.to_string();
-    let result = tokio::task::spawn_blocking(move || {
-        let repo = Repository::discover(&cwd)?;
-        let work_dir = repo
-            .workdir()
-            .ok_or_else(|| anyhow::anyhow!("cannot get diffs from bare repository"))?;
-        let effective_from = if merge_base {
-            match compute_merge_base(&repo, &from, &to) {
-                Some(oid) => oid.to_string(),
-                None => {
-                    tracing::warn!(
-                        from = %from,
-                        to = %to,
-                        "git.diffs: could not compute merge-base, falling back to direct diff"
-                    );
-                    from.clone()
-                }
-            }
-        } else {
-            from.clone()
-        };
-        let paths = match paths {
-            Some(ps) => Some(
-                ps.into_iter()
-                    .map(|p| {
-                        if Path::new(&p).is_absolute() {
-                            Path::new(&p)
-                                .strip_prefix(work_dir)
-                                .map(|rel| rel.to_string_lossy().to_string())
-                                .map_err(|_| {
-                                    anyhow::anyhow!(
-                                        "path '{}' is not within git repository '{}'",
-                                        p,
-                                        work_dir.display()
-                                    )
-                                })
-                        } else {
-                            Ok(p)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            None => None,
-        };
-        let DiffStatsResult {
-            mut stats,
-            paths: changed_paths,
-        } = collect_diff_stats(&repo, &effective_from, &to, paths.as_deref(), include_patch);
-        let final_paths = match paths {
-            Some(p) if !p.is_empty() => p,
-            _ => changed_paths,
-        };
-        let mut files = Vec::new();
-        for path in &final_paths {
-            let file_stats = stats.remove(path).unwrap_or_default();
-            let (old_text, new_text) = if include_content {
-                (
-                    read_version_text(&repo, path, &effective_from),
-                    read_version_text(&repo, path, &to),
-                )
-            } else {
-                (None, None)
-            };
-            let change_type = file_stats
-                .delta
-                .map(change_type_from_git2_delta)
-                .unwrap_or_else(|| {
-                    let old_exists = old_text.as_ref().is_some_and(|s| !s.is_empty());
-                    let new_exists = new_text.as_ref().is_some_and(|s| !s.is_empty());
-                    match (old_exists, new_exists) {
-                        (false, true) => ChangeType::Untracked,
-                        (true, false) => ChangeType::Delete,
-                        _ => ChangeType::Edit,
-                    }
-                });
-            files.push(GitFileChange {
-                path: path.clone(),
-                old_path: file_stats.old_path,
-                change_type,
-                staged: None,
-                additions: file_stats.additions,
-                deletions: file_stats.deletions,
-                patch: file_stats.patch,
-                patch_bytes: file_stats.patch_bytes,
-                patch_lines: file_stats.patch_lines,
-                old_text,
-                new_text,
-            });
-        }
-        Ok::<_, anyhow::Error>(GitDiffsData { files })
-    })
-    .await?;
-    match &result {
-        Ok(data) => {
-            region
-                .span()
-                .record("elapsed_ms", start.elapsed().as_millis() as i64);
-            tracing::debug!(files = data.files.len(), elapsed = ?start.elapsed(), "git.diffs")
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, elapsed = ?start.elapsed(), "git.diffs failed")
-        }
-    }
-    result
+    anyhow::bail!("git integration is disabled")
 }
 pub fn check_diff_size_limits(
     data: &GitDiffsData,
@@ -3393,58 +2369,8 @@ pub async fn push_branch(git_root: &Path, branch: Option<&str>) -> Result<GitPus
         output: scrub_git_output(&out),
     })
 }
-pub async fn stage_content(git_root: &Path, path: &str, content: &str) -> Result<()> {
-    let git_root_buf = git_root.to_path_buf();
-    let path = path.to_string();
-    let content = content.to_string();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let git_root = git_root_buf;
-        let repo = Repository::open(&git_root)?;
-        let work_dir = repo
-            .workdir()
-            .ok_or_else(|| anyhow::anyhow!("cannot stage content in bare repository"))?;
-        let relative_path = if Path::new(&path).is_absolute() {
-            Path::new(&path)
-                .strip_prefix(work_dir)
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "path '{}' is not within git repository '{}'",
-                        path,
-                        work_dir.display()
-                    )
-                })?
-                .to_string_lossy()
-                .to_string()
-        } else {
-            path.clone()
-        };
-        let blob_oid = repo.blob(content.as_bytes())?;
-        let mut index = repo.index()?;
-        let existing_mode = index
-            .get_path(Path::new(&relative_path), 0)
-            .map(|e| e.mode)
-            .unwrap_or(git2::FileMode::Blob.into());
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode: existing_mode,
-            uid: 0,
-            gid: 0,
-            file_size: content.len() as u32,
-            id: blob_oid,
-            flags: 0,
-            flags_extended: 0,
-            path: relative_path.as_bytes().to_vec(),
-        };
-        index.add(&entry)?;
-        index.write()?;
-        Ok(())
-    })
-    .await??;
-    super::git_gate::invalidate(git_root);
-    Ok(())
+pub async fn stage_content(_git_root: &Path, _path: &str, _content: &str) -> Result<()> {
+    anyhow::bail!("git integration is disabled")
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

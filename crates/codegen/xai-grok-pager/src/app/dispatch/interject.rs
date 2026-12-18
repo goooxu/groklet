@@ -60,7 +60,6 @@ fn dispatch_interject_on_inner(
     };
 
     if user_submit {
-        agent.ephemeral_tip.clear_on_submit();
         agent.release_hook_block_hold();
     }
 
@@ -163,7 +162,6 @@ pub(super) fn dispatch_send_prompt_now(
     }
 
     // Submitting retires any edit-contextual ephemeral tip.
-    agent.ephemeral_tip.clear_on_submit();
 
     let Some(session_id) = agent.session.session_id.clone() else {
         agent.show_toast(NO_SESSION_NOTICE);

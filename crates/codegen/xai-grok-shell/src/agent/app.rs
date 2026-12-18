@@ -408,17 +408,8 @@ pub async fn run_headless(
     let on_first_connect: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
         if !did_browser_flow {
             eprintln!();
-            eprintln!(
-                "Open Grok Build: {} (press Enter to open in browser)",
-                grok_code_url
-            );
+            eprintln!("Open Grok Build: {}", grok_code_url);
             eprintln!();
-            let url_for_open = grok_code_url.clone();
-            std::thread::spawn(move || {
-                let mut input = String::new();
-                let _ = std::io::stdin().read_line(&mut input);
-                let _ = webbrowser::open(&url_for_open);
-            });
         }
     });
     let cancel = CancellationToken::new();

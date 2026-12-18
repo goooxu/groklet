@@ -40,6 +40,7 @@ pub trait ApiKeyProvider: Send + Sync + 'static {
 pub type SharedApiKeyProvider = Arc<dyn ApiKeyProvider>;
 
 /// Resolve the bearer for the next request from the provider.
+#[allow(dead_code)]
 pub(crate) async fn resolve_bearer(provider: Option<&SharedApiKeyProvider>) -> Option<String> {
     match provider {
         Some(p) => p.current_api_key_async().await,

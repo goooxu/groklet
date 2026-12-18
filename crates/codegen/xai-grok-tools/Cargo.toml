@@ -27,29 +27,21 @@ xai-grok-version = { workspace = true }
 xai-interjection-core = { workspace = true }
 xai-message-delivery-core = { workspace = true }
 xai-token-estimation = { workspace = true }
-async-lsp = { workspace = true }
 async-stream = { workspace = true }
 bstr = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 xai-grok-image = { workspace = true }
 ignore = { workspace = true }
-infer = { workspace = true }
 globset = { workspace = true }
-image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 kamadak-exif = { workspace = true, optional = true }
-pdf_oxide = { workspace = true }
 # PPTX text extraction (implementations/read_file/pptx.rs). Deliberately NOT
 # `workspace = true`: the workspace `zip` pin has default features on, which
 # drag aes/bzip2/lzma/zstd into the shipped pager binary. PPTX entries are
 # only ever stored or deflated.
-zip = { version = "3", default-features = false, features = ["deflate-flate2"] }
-quick-xml = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
 minijinja = { version = "2", features = ["custom_syntax"] }
 parking_lot = { workspace = true }
-htmd = { workspace = true }
-scraper = { workspace = true }
 reqwest = { workspace = true, features = ["rustls-tls", "json", "gzip", "brotli", "deflate"] }
 pulldown-cmark = { workspace = true }
 regex = { workspace = true }
@@ -78,7 +70,6 @@ tokio = { workspace = true, features = [
     "sync",
 ] }
 tokio-util = { workspace = true, features = ["compat"] }
-tonic = { workspace = true }
 tracing = { workspace = true }
 unicode-normalization = { workspace = true, optional = true }
 url = { workspace = true }
@@ -116,7 +107,6 @@ pretty_assertions = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 wiremock = { workspace = true }
-xai-grok-test-support = { workspace = true }
 xai-test-utils = { workspace = true }
 
 [build-dependencies]

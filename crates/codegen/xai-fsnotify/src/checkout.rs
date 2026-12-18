@@ -38,22 +38,8 @@ fn watch_root_covers_with(strategy: WatchStrategy, root: &Path, path: &Path) -> 
     true
 }
 
-fn is_declared_submodule(dir: &Path) -> bool {
-    let Some(parent) = dir.parent() else {
-        return false;
-    };
-    let Ok(superproject) = git2::Repository::discover(parent) else {
-        return false;
-    };
-    let Some(workdir) = superproject.workdir() else {
-        return false;
-    };
-    let Ok(relative) = dir.strip_prefix(workdir) else {
-        return false;
-    };
-    // `.gitmodules` records paths with forward slashes on every platform.
-    let relative = relative.to_string_lossy().replace('\\', "/");
-    superproject.find_submodule(&relative).is_ok()
+fn is_declared_submodule(_dir: &Path) -> bool {
+    false
 }
 
 fn canonical(path: &Path) -> PathBuf {

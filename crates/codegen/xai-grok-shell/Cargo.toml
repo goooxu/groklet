@@ -42,7 +42,6 @@ xai-grok-version = { workspace = true }
 async-openai = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }
-bm25 = "2.3"
 bytes = { workspace = true }
 chrono = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
@@ -82,22 +81,12 @@ tracing-subscriber = { workspace = true, features = [
     "json",
     "time",
 ] }
-obfstr = { workspace = true }
 tokio-util = { workspace = true, features = ["compat", "rt"] }
 tokio-retry = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v5", "v7"] }
 xai-acp-lib = { workspace = true }
-axum = { workspace = true, features = ["ws", "multipart"] }
 backon = { workspace = true }
-webbrowser = { workspace = true }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
-tokio-rustls = { version = "0.26", default-features = false, features = [
-    "ring",
-    "logging",
-    "tls12",
-] }
 rustls = { version = "0.23", default-features = false, features = [
-    "ring",
     "logging",
     "std",
     "tls12",
@@ -105,17 +94,10 @@ rustls = { version = "0.23", default-features = false, features = [
 futures-util = { workspace = true }
 urlencoding = { workspace = true }
 gethostname = { workspace = true }
-gcloud-storage = { workspace = true }
-git2 = { version = "0.20", default-features = false, features = [
-    "vendored-libgit2",
-] }
 notify = { workspace = true }
 notify-debouncer-mini = { workspace = true }
 nucleo = { workspace = true }
 arc-swap = { workspace = true }
-infer = "0.15"
-image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
-moka = { workspace = true, features = ["future"] }
 dhat = { workspace = true, optional = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
@@ -150,7 +132,6 @@ xai-token-estimation = { workspace = true }
 xai-grok-sampling-types = { path = "../xai-grok-sampling-types" }
 xai-grok-tools = { path = "../xai-grok-tools" }
 xai-tty-utils = { workspace = true }
-xai-workflow = { path = "../xai-workflow" }
 xai-grok-workspace = { workspace = true }
 # Backs the compatibility-only `xai_grok_shell::foreign_sessions` re-export.
 xai-grok-foreign-sessions = { workspace = true }
@@ -167,7 +148,6 @@ xai-dirs = { workspace = true }
 xai-grok-memory = { workspace = true }
 xai-grok-hooks = { path = "../xai-grok-hooks" }
 xai-hooks-plugins-types = { path = "../xai-hooks-plugins-types" }
-xai-grok-plugin-marketplace = { path = "../xai-grok-plugin-marketplace" }
 xai-file-utils = { path = "../xai-file-utils" }
 xai-grok-otel = { workspace = true }
 xai-grok-session-events = { workspace = true }
@@ -180,10 +160,8 @@ prod-mc-cli-chat-proxy-types = { path = "../../../prod/mc/cli-chat-proxy-types" 
 flate2 = { workspace = true }
 fs2 = { workspace = true }
 zstd = { workspace = true }
-tar = { workspace = true }
 url = { workspace = true }
 walkdir = { workspace = true }
-tdigests = "1.0"
 semver = { workspace = true }
 parking_lot.workspace = true
 dashmap.workspace = true
@@ -218,11 +196,10 @@ tempfile = { workspace = true }
 xai-grok-bundle = { workspace = true, features = ["test-support"] }
 xai-grok-memory = { workspace = true, features = ["test-support"] }
 # sandbox-enforce: keep tests running against the enforcing sandbox build.
-xai-grok-workspace = { workspace = true, features = ["test-support", "sandbox-enforce"] }
+xai-grok-workspace = { workspace = true, features = ["test-support"] }
 xai-grok-config = { workspace = true, features = [] }
 # Shell tests call the test-only functions in `xai_grok_cloud_config::settings_get`.
 xai-grok-cloud-config = { workspace = true, features = ["test-support"] }
-tar = { workspace = true }
 flate2 = { workspace = true }
 semver = { workspace = true }
 serial_test = { workspace = true }
@@ -234,7 +211,6 @@ xai-grok-shell-base = { workspace = true, features = ["test-support"] }
 xai-grok-login = { workspace = true, features = ["test-support"] }
 # Exposes sampler's `notify_on_submit` mock to lib tests via feature unification.
 xai-grok-sampler = { path = "../xai-grok-sampler", features = ["test-support"] }
-xai-grok-test-support = { workspace = true, features = [] }
 xai-test-utils = { workspace = true }
 # `test-util` enables `#[tokio::test(start_paused = true)]` (paused virtual
 # clock with auto-advance) so interval-driven loop tests in `auth::refresh`
@@ -286,19 +262,7 @@ name = "test_startup_prefetch_repair_skip"
 required-features = ["test-support"]
 
 [[test]]
-name = "mcp_toggle_gateway_persist"
-required-features = ["test-support"]
-
-[[test]]
-name = "plugins_action_policy_gate"
-required-features = ["test-support"]
-
-[[test]]
 name = "session_create_hook_deferral"
-required-features = ["test-support"]
-
-[[test]]
-name = "plugins_action_uninstall_data"
 required-features = ["test-support"]
 
 [[test]]

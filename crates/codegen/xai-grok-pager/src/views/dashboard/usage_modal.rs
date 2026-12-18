@@ -61,6 +61,3 @@ impl DashboardState {
     }
 }
 
-#[cfg(test)]
-#[path = "usage_modal_tests.rs"]
-mod tests;

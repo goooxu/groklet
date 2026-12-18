@@ -43,36 +43,13 @@ pub(super) fn cta_settle_installed(
 /// Unset (the default) is two-tier: a URL-verified official source beats any name-only "xAI Official" match regardless of order.
 /// A name-only match then keeps mirrors registered under the official name working; first registered wins within a tier.
 pub(super) fn plugin_cta_candidates(
-    response: xai_hooks_plugins_types::MarketplaceListResponse,
-    cta_marketplace: Option<&str>,
+    _response: xai_hooks_plugins_types::MarketplaceListResponse,
+    _cta_marketplace: Option<&str>,
 ) -> (
     Vec<xai_hooks_plugins_types::MarketplacePluginEntry>,
     Option<String>,
 ) {
-    let mut sources = response.sources;
-    let winner = match cta_marketplace {
-        Some(name) => sources.iter().position(|s| s.source_name == name),
-        None => sources
-            .iter()
-            .position(|s| {
-                xai_grok_plugin_marketplace::is_official_source_url(&s.source_url_or_path)
-            })
-            .or_else(|| {
-                sources.iter().position(|s| {
-                    s.source_name == xai_grok_plugin_marketplace::OFFICIAL_SOURCE_NAME
-                })
-            }),
-    };
-    let Some(idx) = winner else {
-        return (Vec::new(), None);
-    };
-    let source = sources.swap_remove(idx);
-    let candidates = source
-        .plugins
-        .into_iter()
-        .filter(|plugin| plugin.install_status == "not_installed")
-        .collect();
-    (candidates, Some(source.source_url_or_path))
+    (Vec::new(), None)
 }
 
 /// Resolve the marketplace-relative path for a CTA plugin by name, used to rebuild a retryable `CtaPhase::Error` when a reload or MCP read after the install fails.
@@ -110,39 +87,13 @@ pub(super) fn cta_install_error_category(
 /// Gating order: feature flag and CTA source present (official, or the configured `plugin_cta_marketplace`), keyword match, then per-plugin dismissal.
 /// `is_dismissed` injects the config lookup so the matcher logic stays unit-testable.
 pub(super) fn plugin_cta_phase_for(
-    enabled: bool,
-    cta_source_present: bool,
-    candidates: &[xai_hooks_plugins_types::MarketplacePluginEntry],
-    prompt_text: &str,
-    is_dismissed: impl Fn(&str) -> bool,
+    _enabled: bool,
+    _cta_source_present: bool,
+    _candidates: &[xai_hooks_plugins_types::MarketplacePluginEntry],
+    _prompt_text: &str,
+    _is_dismissed: impl Fn(&str) -> bool,
 ) -> crate::app::agent_view::CtaPhase {
-    use crate::app::agent_view::CtaPhase;
-    use xai_grok_plugin_marketplace::matcher::{KeywordCandidate, match_plugin_keyword};
-
-    if !(enabled && cta_source_present) {
-        return CtaPhase::Hidden;
-    }
-    let cands: Vec<KeywordCandidate<'_>> = candidates
-        .iter()
-        .map(|entry| KeywordCandidate {
-            name: entry.name.as_str(),
-            domains: &entry.domains,
-            keywords: &entry.keywords,
-        })
-        .collect();
-    let Some(idx) = match_plugin_keyword(prompt_text, &cands) else {
-        return CtaPhase::Hidden;
-    };
-    let Some(entry) = candidates.get(idx) else {
-        return CtaPhase::Hidden;
-    };
-    if is_dismissed(&entry.name) {
-        return CtaPhase::Hidden;
-    }
-    CtaPhase::Matched {
-        plugin_relative_path: entry.relative_path.clone(),
-        name: entry.name.clone(),
-    }
+    crate::app::agent_view::CtaPhase::Hidden
 }
 
 pub(super) fn cta_impression_plugin_name<'a>(

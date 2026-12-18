@@ -1,7 +1,7 @@
 //! [`WorkspaceHandle`] -- public handle to a workspace instance.
-use fastrace::future::FutureExt as _;
-use fastrace::local::LocalSpan;
-use prometheus::{
+use xai_tracing::fastrace::future::FutureExt as _;
+use xai_tracing::fastrace::local::LocalSpan;
+use crate::prom_stub::{
     Histogram, HistogramVec, IntCounter, IntCounterVec, register_histogram, register_histogram_vec,
     register_int_counter, register_int_counter_vec,
 };
@@ -195,7 +195,6 @@ use crate::workspace_ops::{
     GetFileEntry, GetFileResult, GetFilesRes, PutFileEntry, PutFileResult, PutFilesRes,
 };
 use xai_file_utils::queue::EnqueueOutcome;
-use xai_grok_diag_server::DiagHandle;
 use xai_grok_session_events::types::CancellationCategory;
 use xai_grok_session_events::{Event, SessionRelationship, TurnOutcomeLabel};
 use xai_tool_protocol::turn_hook::{AfterTurnAckPayload, AfterTurnAckStatus};
@@ -2468,7 +2467,7 @@ impl WorkspaceHandle {
         if self.shared.data_collection_disabled {
             return;
         }
-        let trace_parent = fastrace::collector::SpanContext::current_local_parent();
+        let trace_parent = xai_tracing::fastrace::collector::SpanContext::current_local_parent();
         let this = self.clone();
         let session_id = session_id.to_owned();
         let cwd = cwd.to_path_buf();
@@ -2484,7 +2483,7 @@ impl WorkspaceHandle {
         &self,
         session_id: &str,
         cwd: &std::path::Path,
-        trace_parent: Option<fastrace::collector::SpanContext>,
+        trace_parent: Option<xai_tracing::fastrace::collector::SpanContext>,
     ) -> Option<xai_file_utils::queue::EnqueueOutcome> {
         let upload_queue = self.shared.upload_queue.clone()?;
         if !is_safe_object_segment(session_id) {
@@ -2507,7 +2506,7 @@ impl WorkspaceHandle {
                 )
             })
             .in_span(
-                fastrace::Span::root(
+                xai_tracing::fastrace::Span::root(
                     "tool_server.session_bind.environment_capture",
                     trace_parent.unwrap_or_else(xai_tracing::local_or_random_span_ctx),
                 )
@@ -3229,9 +3228,9 @@ impl WorkspaceHandle {
                     .as_ref()
                     .and_then(|p| p.pointer("/trace_context"))
                     .and_then(serde_json::Value::as_str)
-                    .and_then(fastrace::collector::SpanContext::decode_w3c_traceparent)
+                    .and_then(xai_tracing::fastrace::collector::SpanContext::decode_w3c_traceparent)
                     .unwrap_or_else(xai_tracing::local_or_random_span_ctx);
-                let bind_span = fastrace::Span::root("tool_server.session_bind", bind_parent)
+                let bind_span = xai_tracing::fastrace::Span::root("tool_server.session_bind", bind_parent)
                     .with_properties(|| {
                         [
                             ("session_id", sid.to_string()),
@@ -3407,7 +3406,7 @@ impl WorkspaceHandle {
                             }
                             ws.finalize_session_setup(&session)
                                 .in_span(
-                                    fastrace::Span::enter_with_local_parent(
+                                    xai_tracing::fastrace::Span::enter_with_local_parent(
                                             "tool_server.session_bind.finalize",
                                         )
                                         .with_property(|| ("session_id", sid_str.clone())),
@@ -3516,7 +3515,7 @@ impl WorkspaceHandle {
                                 }
                                 ws.finalize_session_setup(&session)
                                     .in_span(
-                                        fastrace::Span::enter_with_local_parent(
+                                        xai_tracing::fastrace::Span::enter_with_local_parent(
                                                 "tool_server.session_bind.finalize",
                                             )
                                             .with_property(|| ("session_id", sid_str.clone())),
@@ -4471,7 +4470,6 @@ pub struct LocalWorkspaceConnectOptions {
     /// Folder-trust verdict for project-scoped LSP servers.
     pub project_lsp_trusted: bool,
     /// Diagnostics server handle, when the embedder runs one.
-    pub diag: Option<DiagHandle>,
     /// Fail binds without an explicit toolset closed instead of widening to
     /// the default catalog (sandbox-launched standalone servers). A hub-only
     /// `host_kind` fails them closed whatever this says.
@@ -4539,7 +4537,6 @@ pub(crate) async fn build_local_workspace(
         status_config,
         upload_queue_enabled,
         project_lsp_trusted,
-        diag,
         require_explicit_toolset,
         confine_fs_to_workspace_root,
         bind_mcp,
@@ -4576,7 +4573,6 @@ pub(crate) async fn build_local_workspace(
         server_id,
         alpha_test_key,
         allow_insecure_ws,
-        diag,
         on_handshake_refused,
     };
     let tool_config = host_kind.default_toolset();

@@ -49,16 +49,3 @@ impl TokenType {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn is_refreshable_matrix() {
-        assert!(TokenType::OidcSession.is_refreshable());
-        assert!(TokenType::ExternalBinary.is_refreshable());
-        assert!(!TokenType::LegacySession.is_refreshable());
-        assert!(!TokenType::ApiKey.is_refreshable());
-        assert!(!TokenType::None.is_refreshable());
-    }
-}

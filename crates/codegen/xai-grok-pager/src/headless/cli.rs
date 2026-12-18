@@ -13,9 +13,6 @@ pub enum OutputFormat {
     /// NDJSON: one ACP session update per line, the agent's native format.
     #[value(name = "streaming-json")]
     StreamingJson,
-    /// NDJSON in the Anthropic Messages API wire format.
-    #[value(name = "streaming-messages-json")]
-    StreamingMessagesJson,
 }
 
 pub fn parse_json_schema(input: &str) -> anyhow::Result<serde_json::Value> {

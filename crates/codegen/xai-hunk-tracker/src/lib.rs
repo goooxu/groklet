@@ -1,13 +1,7 @@
-//! Track file hunks with agent vs external attribution.
-//!
-//! `HunkTrackerActor` owns tracker state on a dedicated tokio task. Callers
-//! send commands through [`HunkTrackerHandle`] and receive [`HunkEvent`]s.
-
-#![deny(clippy::indexing_slicing)]
+//! No-op hunk tracker surface (git/hunk tracking disabled).
 
 pub mod actor;
 pub mod commands;
-pub mod diff;
 pub mod events;
 pub mod handle;
 pub mod loc;

@@ -1,3 +1,9 @@
+//! Disabled local Rhai workflow subsystem stub (`xai-workflow` / `rhai` removed).
+
+#![allow(dead_code)]
+
+use serde::{Deserialize, Serialize};
+
 pub(crate) mod host_service;
 pub(crate) mod listing;
 pub(crate) mod manager;
@@ -8,52 +14,52 @@ pub(crate) mod schema_contract;
 pub(crate) mod store;
 pub(crate) mod tracker;
 
-#[cfg(test)]
-mod builtin_tests {
-    #[test]
-    fn every_builtin_validates_and_matches_its_registered_name() {
-        for builtin in super::registry::BUILTIN_WORKFLOWS {
-            let meta = xai_workflow::extract_meta(builtin.script)
-                .unwrap_or_else(|e| panic!("builtin '{}' must validate: {e}", builtin.name));
-            assert_eq!(
-                meta.name, builtin.name,
-                "registry key must equal meta.name for '{}'",
-                builtin.name
-            );
-            assert!(
-                meta.when_to_use
-                    .as_deref()
-                    .is_some_and(|text| !text.is_empty()),
-                "builtin '{}' needs meta.when_to_use",
-                builtin.name
-            );
-            assert!(
-                !builtin.path.is_empty(),
-                "builtin '{}' needs a listing path",
-                builtin.name
-            );
-        }
-    }
+pub(crate) const DEFAULT_AGENT_BUDGET: u64 = 128;
+pub(crate) const MAX_AGENT_BUDGET: u64 = 1_024;
 
-    #[test]
-    fn deep_research_binds_shards_and_renders_verified_claims() {
-        let script = super::registry::BUILTIN_WORKFLOWS
-            .iter()
-            .find(|builtin| builtin.name == "deep-research")
-            .map(|builtin| builtin.script)
-            .expect("deep-research builtin registered");
-        assert!(script.contains("expected_ids[shard_idx]"));
-        assert!(script.contains("verification_results[assigned_shard]"));
-        assert!(script.contains("verified_claim_ids"));
-        assert!(script.contains("**Status: Partial**"));
-        assert!(!script.contains("label: \"research-reporter\""));
-        assert!(script.contains("label: \"report-synthesizer\""));
-        assert!(script.contains("<report-body>"));
-        assert!(!script.contains("output_schema: synthesis_schema"));
-        assert!(script.contains("failed citation validation"));
-        assert!(script.contains("let findings_fallback"));
-        assert!(script.contains("full_report += \"\\n## Sources\\n\""));
-        assert!(script.contains("report: chat_report"));
-        assert!(!script.contains("chat_report += \"\\n## Sources\\n\""));
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseMeta {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WorkflowMeta {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_to_use: Option<String>,
+    #[serde(default)]
+    pub phases: Vec<PhaseMeta>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::AsRefStr)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub(crate) enum PauseKind {
+    User,
+    BackOff,
+    NoProgress,
+    Verification,
+    Infra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum WorkflowOutcome {
+    Completed {
+        result: serde_json::Value,
+    },
+    Paused {
+        kind: PauseKind,
+        message: String,
+    },
+    BudgetExceeded {
+        message: String,
+    },
+    Failed {
+        error: String,
+    },
+    Cancelled,
 }

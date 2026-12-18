@@ -877,6 +877,3 @@ fn sync_directory(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "draft_store_tests.rs"]
-mod tests;

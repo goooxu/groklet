@@ -106,94 +106,16 @@ pub(crate) fn transition_terminal(
 }
 
 fn perform_screen_transition(
-    terminal: &mut PagerTerminal,
-    from: ScreenMode,
+    _terminal: &mut PagerTerminal,
+    _from: ScreenMode,
     to: ScreenMode,
-    minimal_live_rows: u16,
+    _minimal_live_rows: u16,
 ) -> ModeSwitchOutcome {
     match to {
-        ScreenMode::Minimal => {
-            let mouse_was_captured = super::MOUSE_CAPTURE_ENABLED.swap(false, Ordering::AcqRel);
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
-                if mouse_was_captured {
-                    let _ = execute!(stderr, event::DisableMouseCapture);
-                }
-                // JediTerm/Windows: DisableMouseCapture is winapi-only, so send the ANSI reset too (init_terminal applies the same fix)
-                if crate::terminal::terminal_context().mouse_reporting_leaks_as_raw_text() {
-                    use std::io::Write as _;
-                    let _ = stderr.write_all(xai_crash_handler::terminal::MOUSE_TRACKING_RESET);
-                }
-            });
-            #[cfg(windows)]
-            super::win_native_selection::enable_native_selection();
-            if from.is_fullscreen() {
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
-                    let _ = execute!(stderr, LeaveAlternateScreen);
-                });
-            } else {
-                // Clear(All) only: Purge would destroy the user's real scrollback
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
-                    let _ = execute!(
-                        stderr,
-                        Clear(ClearType::All),
-                        crossterm::cursor::MoveTo(0, 0)
-                    );
-                });
-            }
-            // Teardown paths must track the screen the terminal is actually on
-            super::set_current_screen_mode(ScreenMode::Minimal);
-            let rows = crossterm::terminal::size().map(|(_, r)| r).unwrap_or(24);
-            let viewport_rows = minimal_live_rows.clamp(3, rows.saturating_sub(1).max(3));
-            // CPR query: the parked reader must be the only stdin consumer.
-            match terminal.set_viewport(ratatui::Viewport::Inline(viewport_rows)) {
-                Ok(()) => ModeSwitchOutcome::Switched,
-                Err(error) => {
-                    xai_grok_shell::util::with_locked_stderr(|stderr| {
-                        if from.is_fullscreen() {
-                            let _ = execute!(stderr, EnterAlternateScreen);
-                        }
-                        // Restore the observed state; a runtime toggle may have had it off.
-                        if mouse_was_captured {
-                            let _ = execute!(stderr, event::EnableMouseCapture);
-                        }
-                    });
-                    super::MOUSE_CAPTURE_ENABLED.store(mouse_was_captured, Ordering::Release);
-                    super::set_current_screen_mode(from);
-                    let rollback_viewport = if from.is_fullscreen() {
-                        ratatui::Viewport::Fullscreen
-                    } else {
-                        ratatui::Viewport::Inline(rows)
-                    };
-                    match terminal.set_viewport(rollback_viewport) {
-                        Ok(()) => ModeSwitchOutcome::Aborted(format!(
-                            "inline viewport probe failed: {error}"
-                        )),
-                        Err(rollback_error) => ModeSwitchOutcome::NeedsExecFallback(format!(
-                            "inline viewport probe failed ({error}); rollback also failed \
-                             ({rollback_error})"
-                        )),
-                    }
-                }
-            }
-        }
-        ScreenMode::Fullscreen => {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
-                let _ = execute!(stderr, EnterAlternateScreen);
-                let _ = execute!(stderr, event::EnableMouseCapture);
-            });
-            super::MOUSE_CAPTURE_ENABLED.store(true, Ordering::Release);
-            // Set before the fallible viewport swap: the exec-fallback teardown must leave the alt screen that is already live
-            super::set_current_screen_mode(ScreenMode::Fullscreen);
-            match terminal.set_viewport(ratatui::Viewport::Fullscreen) {
-                Ok(()) => ModeSwitchOutcome::Switched,
-                Err(error) => ModeSwitchOutcome::NeedsExecFallback(format!(
-                    "fullscreen viewport rebuild failed: {error}"
-                )),
-            }
-        }
-        ScreenMode::Inline => {
-            ModeSwitchOutcome::Aborted("inline is not a switch target".to_owned())
-        }
+        ScreenMode::Minimal => ModeSwitchOutcome::Switched,
+        ScreenMode::Fullscreen | ScreenMode::Inline => ModeSwitchOutcome::Aborted(
+            "Only Minimal mode is supported in this lightweight build".to_owned(),
+        ),
     }
 }
 

@@ -19,7 +19,6 @@ use tokio::sync::{broadcast, oneshot, watch};
 use xai_grok_sandbox::WebsiteOrigin;
 use xai_grok_sandbox::command::CommandTag;
 
-use crate::ProxyState;
 use crate::error::ProxyError;
 
 /// How long an `Ask` may stay parked before the proxy answers 403 `denied` itself. The same
@@ -206,112 +205,6 @@ impl Drop for HoldBudgetPermit<'_> {
                 held.remove(&self.key);
             }
         }
-    }
-}
-
-impl ProxyState {
-    /// Policy first, then the decider; `Ok` means DNS and connect may proceed. `buffered` grows
-    /// with anything the client sent while held so the CONNECT path still sees its ClientHello.
-    pub(crate) async fn admit<S: AsyncRead + Unpin>(
-        &self,
-        origin: &WebsiteOrigin,
-        call: Option<&CommandTag>,
-        client: &mut S,
-        buffered: &mut Vec<u8>,
-    ) -> Result<(), ProxyError> {
-        if self.policy.evaluate(origin) != xai_grok_sandbox::WebsiteAction::Allow {
-            return Err(ProxyError::PolicyDenied);
-        }
-        // A decision is prompt by contract; one that is not (a stalled read behind it) is refused
-        // on the request timeout instead of pinning the connection
-        let Ok(decision) = tokio::time::timeout(
-            self.options.request_timeout,
-            self.decider.decide(origin, call),
-        )
-        .await
-        else {
-            return Err(ProxyError::Timeout);
-        };
-        match decision {
-            Decision::Allow => Ok(()),
-            Decision::AllowAndRecord { would } => {
-                self.publish(origin, call, DeciderOutcome::Observed { would }, 0, None);
-                Ok(())
-            }
-            Decision::Deny => {
-                self.publish(origin, call, DeciderOutcome::Denied, 0, None);
-                Err(ProxyError::PolicyDenied)
-            }
-            Decision::Ask => {
-                // Budget before parking: a connection refused with 503 never raised a card. The
-                // per-call share goes first so a command at its own cap never takes a proxy-wide
-                // permit it would hand straight back.
-                let Some(_share) = self.hold_budget.try_take(call) else {
-                    return Err(ProxyError::Overloaded);
-                };
-                let Ok(_permit) = self.holds.try_acquire() else {
-                    return Err(ProxyError::Overloaded);
-                };
-                // The timeout runs from here: a decider slow to park still meets the backstop
-                let started = Instant::now();
-                let deadline_unix = self.options.clock.now_unix().saturating_add(
-                    i64::try_from(self.options.hold_timeout.as_secs()).unwrap_or(i64::MAX),
-                );
-                let held = match tokio::time::timeout(
-                    self.options.hold_timeout,
-                    self.decider.hold(origin, call),
-                )
-                .await
-                {
-                    Ok(answer) => {
-                        let left = self.options.hold_timeout.saturating_sub(started.elapsed());
-                        hold(client, buffered, answer, self.stopping.subscribe(), left).await
-                    }
-                    Err(_) => Ok(DeciderOutcome::Timeout),
-                };
-                let hold_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let (outcome, result) = match held {
-                    Ok(outcome @ DeciderOutcome::Allowed) => (outcome, Ok(())),
-                    Ok(outcome @ DeciderOutcome::Denied) => {
-                        (outcome, Err(ProxyError::PolicyDenied))
-                    }
-                    Ok(outcome @ DeciderOutcome::Timeout) => {
-                        (outcome, Err(ProxyError::HoldTimeout))
-                    }
-                    Ok(outcome @ DeciderOutcome::Abandoned) => {
-                        (outcome, Err(ProxyError::ClientGone))
-                    }
-                    // A hold never observes: the park is enforce mode's
-                    Ok(DeciderOutcome::Observed { .. }) => {
-                        (DeciderOutcome::Denied, Err(ProxyError::PolicyDenied))
-                    }
-                    // The client sent too much while held and was refused (`400`), still connected
-                    Err(error) => (DeciderOutcome::Denied, Err(error)),
-                };
-                self.publish(origin, call, outcome, hold_ms, Some(deadline_unix));
-                result
-            }
-        }
-    }
-
-    fn publish(
-        &self,
-        origin: &WebsiteOrigin,
-        call: Option<&CommandTag>,
-        decided: DeciderOutcome,
-        hold_ms: u64,
-        deadline_unix: Option<i64>,
-    ) {
-        let record = BlockedRequest {
-            host: origin.hostname().to_owned(),
-            port: origin.port(),
-            call: call.cloned(),
-            decided,
-            hold_ms,
-            deadline_unix,
-        };
-        // A send fails only when nobody subscribed, the normal case for a proxy nobody watches.
-        let _ = self.blocked.send(record);
     }
 }
 

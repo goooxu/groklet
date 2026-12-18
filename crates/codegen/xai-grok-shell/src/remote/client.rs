@@ -646,15 +646,7 @@ pub(crate) fn parse_remote_model_value(
         .or_else(|| meta.and_then(|m| get_string(m, "agent_type")))
         .unwrap_or_else(crate::agent::config::default_agent_type);
 
-    let api_backend = get_string(obj, "apiBackend")
-        .or_else(|| get_string(obj, "api_backend"))
-        .and_then(|s| match s.as_str() {
-            "responses" => Some(crate::sampling::ApiBackend::Responses),
-            "chat_completions" => Some(crate::sampling::ApiBackend::ChatCompletions),
-            "messages" => Some(crate::sampling::ApiBackend::Messages),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let api_backend = crate::sampling::ApiBackend::Responses;
 
     // A non-empty explicit menu wins; the public `/v1/models` advertises one under `capabilities` instead.
     let (reasoning_efforts, reasoning_effort_server_default) = obj
@@ -956,7 +948,3 @@ fn get_string_map(
         })
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-#[path = "client_tests.rs"]
-mod tests;

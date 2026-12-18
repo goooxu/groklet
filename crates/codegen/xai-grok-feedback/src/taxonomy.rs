@@ -344,6 +344,3 @@ pub fn taxonomy_prompt() -> String {
     out
 }
 
-#[cfg(test)]
-#[path = "taxonomy_tests.rs"]
-mod tests;

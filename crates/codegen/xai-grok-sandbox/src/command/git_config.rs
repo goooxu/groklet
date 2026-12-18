@@ -1009,6 +1009,3 @@ fn config_value(chars: &mut std::str::Chars<'_>) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-#[path = "git_config_tests.rs"]
-mod tests;

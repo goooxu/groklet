@@ -107,77 +107,19 @@ pub(super) fn dispatch_enter_plan_mode(
 }
 
 /// Set plan mode (on / off).
-/// PAGER-owned and ACP-mediated, per-session.
-/// Optimistic flow: captures effective state (`pending.or(active)`), sets `plan_mode_pending`, refreshes modals, and toasts.
-/// Reconnect and a missing session refuse before any commit or `session/set_mode`.
+/// Plan mode is disabled in this lightweight build.
 pub(super) fn set_plan_mode(
     app: &mut AppView,
-    kind: crate::app::actions::PlanModeKind,
+    _kind: crate::app::actions::PlanModeKind,
 ) -> Vec<Effect> {
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return vec![];
-    };
-
-    // Same gate as ExecutePlan and post-turn revise: toast and keep the
-    // review mounted. Do not commit or send session/set_mode on a dead channel.
-    if app.reconnect_pending {
-        agent.show_toast(super::prompt::RECONNECTING_NOTICE);
-        return vec![];
+    if let ActiveView::Agent(id) = app.active_view
+        && let Some(agent) = app.agents.get_mut(&id)
+    {
+        agent.plan_mode_active = false;
+        agent.plan_mode_pending = None;
+        agent.show_toast("Plan mode is disabled in this lightweight build.");
     }
-
-    let Some(session_id) = agent.session.session_id.clone() else {
-        agent.show_toast(NO_SESSION_NOTICE);
-        return vec![];
-    };
-
-    // Same refuse as a second approve: ExecutePlan already marked the turn
-    // running. Revise and abandon must not commit while that build is starting.
-    if !kind.to_bool() && agent.is_post_turn_build_starting() {
-        agent.show_toast(super::prompt::BUILD_IN_FLIGHT_ABANDON_NOTICE);
-        return vec![];
-    }
-
-    // Effective state: prefer optimistic pending over confirmed active
-    // Mirrors `dispatch_cycle_mode`'s `in_plan` read so rapid toggles don't double-send
-    let prev = agent.plan_mode_pending.unwrap_or(agent.plan_mode_active);
-    let new = kind.to_bool();
-
-    // Idempotent: toast but skip the ACP round-trip.
-    if prev == new {
-        app.show_toast(&plan_mode_toast(kind));
-        return vec![];
-    }
-
-    // Stage pending before the effect. CurrentModeUpdate confirms the Off.
-    // Commit abandon only after accept — earlier commit made Off look idempotent.
-    // Leave-Plan before EndTurn drops the keep so EndTurn cannot reopen review.
-    agent.stage_plan_mode(new);
-    refresh_open_settings_modals(app);
-    app.show_toast(&plan_mode_toast(kind));
-
-    tracing::info!(
-        target: "settings",
-        key = "plan_mode",
-        value = new,
-        "setting changed",
-    );
-
-    // OFF targets `SessionMode::Default`, not the user's prior mode.
-    // If the user was in `Ask` (shell-injection only), that preference is silently dropped
-    // See `PLAN_MODE_CHOICES` in `settings/defs.rs`
-    let mode_id = acp::SessionModeId::new(if new {
-        xai_grok_tools::types::SessionMode::Plan.as_id()
-    } else {
-        xai_grok_tools::types::SessionMode::Default.as_id()
-    });
-
-    vec![Effect::SetSessionMode {
-        session_id,
-        mode_id,
-    }]
+    vec![]
 }
 
 /// Format the `Plan mode` toast.
@@ -367,123 +309,43 @@ fn capture_prev_permission_canonical(app: &AppView, prev_yolo: bool) -> &'static
 
 /// Set YOLO (`permission_mode`).
 /// SHELL-owned, emits `Effect::PersistPermissionMode` with rollback.
-/// The drain runs unconditionally when YOLO turns ON (even duplicate dispatches) because a permission could arrive between dispatches.
-pub(super) fn set_yolo_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
-    // Managed policy pins always-approve off: no state change, no persist
-    if let Some(blocked) = refuse_if_yolo_locked(app, new) {
-        return blocked;
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    // Capture LIVE yolo and plan state and session_id atomically for rollback
-    let (prev_yolo, session_id, effective_plan) = app
-        .agents
-        .get(&id)
-        .map(|a| {
-            (
-                a.session.is_yolo(),
-                a.session.session_id.clone(),
-                a.plan_mode_pending.unwrap_or(a.plan_mode_active),
-            )
-        })
-        .unwrap_or((false, None, false));
-    let prev_canonical = capture_prev_permission_canonical(app, prev_yolo);
-
-    set_yolo_mode_inner(app, new);
-
-    // Refresh modal snapshots so the indicator reflects the new value.
-    refresh_open_settings_modals(app);
-    // Toggling yolo always lands on ask/always-approve (never auto); keep the per-session auto display flag in sync (clears it)
-    sync_active_auto_flag(app);
-
-    // Toast on every save
-    // YOLO ON gets a weightier visual; under an active plan mode, say the plan edit gate stays binding
-    // "All tool actions auto-run" would overpromise while the shell rejects non-plan-file edits
-    if new && effective_plan {
-        app.show_toast(YOLO_ON_UNDER_PLAN_TOAST);
-    } else {
-        app.show_toast(&yolo_toast(new));
-    }
-
-    // Forward write is always "ask" or "always-approve" (bool entry point)
-    // Rollback uses `prev_canonical` with LIVE precedence
-    let canonical: &'static str = if new { "always-approve" } else { "ask" };
-    vec![Effect::PersistPermissionMode {
-        canonical,
-        session_id,
-        persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
-    }]
+/// Auto-mode-only build: YOLO/always-approve is disabled; enforce Auto-review.
+pub(super) fn set_yolo_mode(app: &mut AppView, _new: bool) -> Vec<Effect> {
+    set_permission_mode(app, crate::app::actions::PermissionModeKind::Auto)
 }
 
 /// Set permission mode by typed kind.
-/// Entry point from the settings modal.
-/// Mirrors `set_yolo_mode` but preserves the canonical string.
+/// Auto-mode-only build: all permission mode selections resolve to Auto-review.
 pub(super) fn set_permission_mode(
     app: &mut AppView,
-    kind: crate::app::actions::PermissionModeKind,
+    _kind: crate::app::actions::PermissionModeKind,
 ) -> Vec<Effect> {
-    // Feature gate: a commit to Auto is inert when the auto permission-mode feature is disabled
-    // Reading `app.auto_mode_gate` here (the same source the Shift+Tab cycle uses) keeps the settings modal and the cycle in lockstep
-    // Both degrade Auto to Ask when the gate is off
-    let kind =
-        if matches!(kind, crate::app::actions::PermissionModeKind::Auto) && !app.auto_mode_gate {
-            crate::app::actions::PermissionModeKind::Ask
-        } else {
-            kind
-        };
-    // Managed policy pins always-approve off: keep the modal on live state
-    if let Some(blocked) = refuse_if_yolo_locked(app, kind.is_always_approve()) {
-        refresh_open_settings_modals(app);
-        return blocked;
-    }
+    let kind = crate::app::actions::PermissionModeKind::Auto;
     let ActiveView::Agent(id) = app.active_view else {
         return vec![];
     };
-    // Capture LIVE yolo and plan state and session_id atomically for rollback
-    let (prev_yolo, session_id, effective_plan) = app
+    let (prev_yolo, session_id) = app
         .agents
         .get(&id)
-        .map(|a| {
-            (
-                a.session.is_yolo(),
-                a.session.session_id.clone(),
-                a.plan_mode_pending.unwrap_or(a.plan_mode_active),
-            )
-        })
-        .unwrap_or((false, None, false));
+        .map(|a| (a.session.is_yolo(), a.session.session_id.clone()))
+        .unwrap_or((false, None));
     let prev_canonical = capture_prev_permission_canonical(app, prev_yolo);
 
-    // We overwrite the canonical below for the Default case
-    // Inner clears the soft-default latch
-    set_yolo_mode_inner(app, kind.is_always_approve());
+    set_yolo_mode_inner(app, false);
+    app.current_ui.permission_mode = Some("auto".to_string());
 
-    // Restore the "default" distinction that collapses when the inner reduces the mode to a bool
-    // No-op for `AlwaysApprove` and `Ask`
-    app.current_ui.permission_mode = Some(kind.as_canonical().to_string());
-
-    // The inner only speaks for always-approve, so a typed pick stages its own word
     if let Some(agent) = app.agents.get_mut(&id)
         && (agent.session.session_id.is_none() || agent.deferred_permission_mode.is_some())
     {
-        agent.deferred_permission_mode = Some(kind.as_canonical());
+        agent.deferred_permission_mode = Some("auto");
     }
 
-    // Refresh modal so its snapshot reflects the overridden canonical.
     refresh_open_settings_modals(app);
-    // Keep the per-session auto display flag in sync with the applied canonical
-    // `kind` was already degraded to Ask when the gate is off, so a remaining Auto here means the gate passed
     sync_active_auto_flag(app);
-
-    // Toast on every save (plan-aware for AlwaysApprove, mirroring `set_yolo_mode`; the plan edit gate stays binding under yolo)
-    if kind.is_always_approve() && effective_plan {
-        app.show_toast(YOLO_ON_UNDER_PLAN_TOAST);
-    } else {
-        app.show_toast(&permission_mode_toast(kind));
-    }
+    app.show_toast(&permission_mode_toast(kind));
 
     vec![Effect::PersistPermissionMode {
-        canonical: kind.as_canonical(),
+        canonical: "auto",
         session_id,
         persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
     }]
@@ -519,17 +381,10 @@ fn yolo_toast(new: bool) -> String {
     }
 }
 
-/// Toggle YOLO mode (Ctrl+O keybinding path).
-/// Delegates to the registry-driven `set_yolo_mode` so permission-queue draining, telemetry, and persistence all flow through a single code path.
+/// Toggle YOLO mode (Ctrl+O keybinding path) — disabled in Auto-mode-only build.
 pub(super) fn dispatch_toggle_yolo(app: &mut AppView) -> Vec<Effect> {
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    let Some(agent) = app.agents.get(&id) else {
-        return vec![];
-    };
-    let new = !agent.session.yolo_mode;
-    set_yolo_mode(app, new)
+    app.show_toast("\u{2713} Permission mode is locked to Auto-review");
+    vec![]
 }
 
 /// Shift+Tab mode cycle from the agent chat view: the shared cycle body plus plan-nudge acceptance telemetry (the nudge advertises this chord).
@@ -568,9 +423,7 @@ pub(super) fn dispatch_cycle_mode(app: &mut AppView) -> Vec<Effect> {
         });
         // Retire the now-stale nudge so one impression maps to at most one acceptance
         // A full mode loop back to Plan within the ~3s TTL would otherwise re-emit; the undo and image tips clear on accept the same way
-        agent
-            .ephemeral_tip
-            .clear(crate::tips::plan_nudge::PLAN_NUDGE_KEY);
+        let _ = agent;
     }
     effects
 }
@@ -597,9 +450,7 @@ fn jump_to_published_plan_for_nudge(app: &mut AppView) -> Option<Vec<Effect>> {
         return None;
     };
     let agent = app.agents.get_mut(&id)?;
-    if agent.ephemeral_tip.current_key() != Some(crate::tips::plan_nudge::PLAN_NUDGE_KEY) {
-        return None;
-    }
+    return None;
     if agent.effective_session_mode().is_plan() {
         return None;
     }
@@ -623,40 +474,9 @@ fn jump_to_published_plan_for_nudge(app: &mut AppView) -> Option<Vec<Effect>> {
     }])
 }
 
-/// When the plan nudge is showing and the active agent is in Auto or Always-Approve, collapse permission to ask (no banner / no Plan effects).
-/// Returns `None` when the ring should run alone (Normal, absent nudge, already-in-plan, or no session).
-/// Agent-view only; peek never calls this.
-fn collapse_to_ask_for_nudge_jump(app: &mut AppView) -> Option<Vec<Effect>> {
-    let ActiveView::Agent(id) = app.active_view else {
-        return None;
-    };
-    let agent = app.agents.get(&id)?;
-    if agent.ephemeral_tip.current_key() != Some(crate::tips::plan_nudge::PLAN_NUDGE_KEY) {
-        return None;
-    }
-    let in_plan = agent.plan_mode_pending.unwrap_or(agent.plan_mode_active);
-    if in_plan {
-        return None;
-    }
-    let in_yolo = agent.session.is_yolo();
-    let in_auto = agent.session.is_auto();
-    // Normal to Plan is already a single ring step; only collapse Auto / yolo
-    if !in_yolo && !in_auto {
-        return None;
-    }
-    let session_id = agent.session.session_id.clone()?;
-
-    if in_yolo {
-        set_yolo_mode_inner(app, false);
-    }
-    app.current_ui.permission_mode = Some("ask".into());
-    sync_active_auto_flag(app);
-    tracing::info!("Mode cycle: collapse to ask for plan nudge jump");
-    Some(vec![Effect::PersistPermissionMode {
-        canonical: "ask",
-        session_id: Some(session_id),
-        persist: crate::app::actions::PermissionModePersist::BestEffort,
-    }])
+/// Auto-mode-only build: never collapse Auto-review to Ask.
+fn collapse_to_ask_for_nudge_jump(_app: &mut AppView) -> Option<Vec<Effect>> {
+    None
 }
 
 /// The Shift+Tab cycle body shared by the agent view and the dashboard peek.
@@ -677,218 +497,23 @@ pub(super) fn active_agent_plan_nudge_state(app: &AppView) -> (bool, bool) {
     };
     match app.agents.get(&id) {
         Some(agent) => (
-            agent.ephemeral_tip.current_key() == Some(crate::tips::plan_nudge::PLAN_NUDGE_KEY),
+            false,
             agent.plan_mode_pending.unwrap_or(agent.plan_mode_active),
         ),
         None => (false, false),
     }
 }
 
-/// Moves the session mode one step along [`mode_choices`] and wraps after the last choice.
-/// Uses `plan_mode_pending` (optimistic) when available, falling back to `plan_mode_active` (confirmed by ACP).
-/// This prevents double-sends when the user presses Shift+Tab faster than the ACP round-trip.
+/// Mode cycling disabled (Default + Auto-review is the sole active mode).
 fn dispatch_cycle_mode_inner(app: &mut AppView) -> Vec<Effect> {
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    // Capture the pin before borrowing `agent`: the arms that enter Always-Approve enable yolo
-    // A `yolo_enable_blocked(app, _)` call would conflict with the live `&mut agent`
-    // This is the same predicate (enabling = true here)
-    let yolo_locked = app.yolo_policy_block;
-    // Feature gate (default ON): when the auto permission mode is disabled, the Shift+Tab cycle skips Auto entirely
-    // The cycle is then the legacy Normal, Plan, Always-Approve ring, so Auto is never reachable from it
-    // Resolved once at startup into `app.auto_mode_gate`
-    let auto_gate = app.auto_mode_gate;
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return vec![];
-    };
-    // Same gate as set_plan_mode: toast and keep the review. Do not
-    // commit abandon or send session/set_mode on a dead channel.
-    if app.reconnect_pending {
-        agent.show_toast(super::prompt::RECONNECTING_NOTICE);
-        return vec![];
+    if let ActiveView::Agent(id) = app.active_view
+        && let Some(agent) = app.agents.get_mut(&id)
+    {
+        agent.plan_mode_active = false;
+        agent.plan_mode_pending = None;
+        agent.show_toast("Auto-review is the only active mode");
     }
-    // Same refuse as set_plan_mode(Off). Shift+Tab Default is not worker
-    // accept; a later ExecutePlan refuse must not see !plan_mode_active.
-    if agent.is_post_turn_build_starting() {
-        agent.show_toast(super::prompt::BUILD_IN_FLIGHT_ABANDON_NOTICE);
-        return vec![];
-    }
-    // Per-session (symmetric with the `in_yolo` reads below), not the global UI mirror, so the cycle and the prompt "auto" indicator agree per agent
-    let in_auto = agent.session.is_auto();
-    let Some(session_id) = agent.session.session_id.clone() else {
-        // No session yet (Shift+Tab forwarded from the welcome screen or a fresh tab)
-        // Cycle the mode locally and stash the ACP push in `deferred_session_mode`
-        // Cycle: Normal, Plan, Auto, Always-Approve, back to Normal (Auto skipped when always-approve is the only remaining arm under a yolo pin)
-        let in_plan = agent.plan_mode_pending.unwrap_or(agent.plan_mode_active);
-        let in_yolo = agent.session.is_yolo();
-        let persist_canonical: Option<&'static str> = match (in_plan, in_auto, in_yolo) {
-            // Normal to Plan
-            (false, false, false) => {
-                agent.plan_mode_pending = Some(true);
-                agent.deferred_session_mode = Some(xai_grok_tools::types::SessionMode::Plan);
-                agent.show_mode_switch_banner("Plan");
-                tracing::info!("Mode cycle (pre-session): Normal → Plan");
-                None
-            }
-            // Plan to Auto (or Plan to Always-Approve when the auto feature is gated off, matching the legacy Normal, Plan, Always-Approve cycle)
-            (true, false, false) => {
-                agent.plan_mode_pending = Some(false);
-                agent.deferred_session_mode = None;
-                if auto_gate {
-                    // Clear any launch-seeded yolo so the created session isn't started in yolo while the UI shows Auto
-                    // SessionFlags reads default_yolo at CreateSession
-                    agent.session.yolo_mode = false;
-                    app.default_yolo = false;
-                    app.current_ui.permission_mode = Some("auto".into());
-                    agent.show_mode_switch_banner("Auto-review");
-                    tracing::info!("Mode cycle (pre-session): Plan → Auto");
-                    Some("auto")
-                } else if let Some(warning) = yolo_locked {
-                    app.current_ui.permission_mode = Some("ask".into());
-                    agent.session.yolo_mode = false;
-                    app.default_yolo = false;
-                    agent.show_toast(warning);
-                    agent.show_mode_switch_banner("Normal");
-                    tracing::info!("Mode cycle (pre-session): Plan → Normal (auto gated, policy)");
-                    Some("ask")
-                } else {
-                    agent.session.yolo_mode = true;
-                    app.default_yolo = true;
-                    app.current_ui.permission_mode = Some("always-approve".into());
-                    agent.show_mode_switch_banner("Always-Approve");
-                    tracing::info!("Mode cycle (pre-session): Plan → Always-Approve (auto gated)");
-                    Some("always-approve")
-                }
-            }
-            // Auto to Always-Approve (or Normal if pinned)
-            (false, true, false) => {
-                if let Some(warning) = yolo_locked {
-                    app.current_ui.permission_mode = Some("ask".into());
-                    agent.session.yolo_mode = false;
-                    app.default_yolo = false;
-                    agent.show_toast(warning);
-                    agent.show_mode_switch_banner("Normal");
-                    tracing::info!("Mode cycle (pre-session): Auto → Normal (policy)");
-                    Some("ask")
-                } else {
-                    agent.session.yolo_mode = true;
-                    app.default_yolo = true;
-                    app.current_ui.permission_mode = Some("always-approve".into());
-                    agent.show_mode_switch_banner("Always-Approve");
-                    tracing::info!("Mode cycle (pre-session): Auto → Always-Approve");
-                    Some("always-approve")
-                }
-            }
-            // Always-Approve to Normal
-            (false, _, true) => {
-                agent.session.yolo_mode = false;
-                app.default_yolo = false;
-                app.current_ui.permission_mode = Some("ask".into());
-                agent.show_mode_switch_banner("Normal");
-                tracing::info!("Mode cycle (pre-session): Always-Approve → Normal");
-                Some("ask")
-            }
-            // Plan + Always-Approve to Always-Approve (keep yolo)
-            // Under the pin the staged yolo is stale and falls through to the reset below
-            (true, false, true) if yolo_locked.is_none() => {
-                agent.plan_mode_pending = Some(false);
-                agent.deferred_session_mode = None;
-                // CreateSession seeds yolo from `default_yolo`; an `ask` left by an earlier ring pass must not be replayed over it
-                agent.deferred_permission_mode = None;
-                agent.show_mode_switch_banner("Always-Approve");
-                tracing::info!("Mode cycle (pre-session): Plan+Always-Approve → Always-Approve");
-                None
-            }
-            // Plan + Auto to Auto (keep the classifier)
-            // With the gate off Auto is not a displayable mode and falls through to the reset below
-            (true, true, false) if auto_gate => {
-                agent.plan_mode_pending = Some(false);
-                agent.deferred_session_mode = None;
-                // A launch-seeded default_yolo would start the session in yolo while the UI shows Auto
-                app.default_yolo = false;
-                app.current_ui.permission_mode = Some("auto".into());
-                agent.show_mode_switch_banner("Auto-review");
-                tracing::info!("Mode cycle (pre-session): Plan+Auto → Auto");
-                Some("auto")
-            }
-            // MUST agree with the with-session catch-all on the same input
-            // Clear stale yolo so enforcement matches the displayed mode.
-            (true, _, _) => {
-                agent.plan_mode_pending = Some(false);
-                agent.deferred_session_mode = None;
-                agent.session.yolo_mode = false;
-                app.default_yolo = false;
-                app.current_ui.permission_mode = Some("ask".into());
-                agent.show_mode_switch_banner("Normal");
-                tracing::info!("Mode cycle (pre-session): Plan(*) → Normal");
-                Some("ask")
-            }
-        };
-        // ACP notify needs a session id, so stash the canonical before the `app` reborrow below. SessionCreated replays it against the bound id.
-        // `app` reborrow below. SessionCreated replays it against the bound id.
-        if let Some(canonical) = persist_canonical {
-            agent.deferred_permission_mode = Some(canonical);
-        }
-        refresh_open_settings_modals(app);
-        let mut effects = Vec::new();
-        // Persist the displayed mode for the next launch. A not-yet-executed CreateSession snapshots
-        // this mutation; a revealed home session (session/new already sent at startup) gets it via
-        // the `deferred_permission_mode` replay in SessionCreated.
-        if let Some(canonical) = persist_canonical {
-            effects.push(Effect::PersistPermissionMode {
-                canonical,
-                session_id: None,
-                persist: crate::app::actions::PermissionModePersist::BestEffort,
-            });
-        }
-        return effects;
-    };
-
-    let choices = mode_choices(agent, auto_gate);
-    let mode = agent.effective_session_mode();
-    let in_yolo = agent.session.is_yolo();
-    let permission = if in_yolo {
-        Some(ModeChoice::AlwaysApprove)
-    } else if in_auto {
-        Some(ModeChoice::Auto)
-    } else {
-        None
-    };
-    let (chosen, blocked) = next_choice(&choices, permission, &mode, yolo_locked);
-    let Some((next, name)) = chosen else {
-        return vec![];
-    };
-
-    let target_mode = match next {
-        ModeChoice::Session(session_mode) => session_mode.clone(),
-        ModeChoice::Auto | ModeChoice::AlwaysApprove => SessionMode::Default,
-    };
-    let mut effects = Vec::new();
-    if target_mode != mode {
-        agent.stage_session_mode(target_mode.clone());
-        effects.push(Effect::SetSessionMode {
-            session_id: session_id.clone(),
-            mode_id: acp::SessionModeId::new(target_mode.as_id()),
-        });
-    }
-
-    if let Some(warning) = blocked {
-        agent.show_toast(warning);
-    }
-    agent.show_mode_switch_banner(name);
-    tracing::info!(next = %name, "Mode cycle");
-
-    let canonical = apply_choice_permission(app, next, in_yolo, in_auto, blocked.is_some());
-    refresh_open_settings_modals(app);
-    if let Some(canonical) = canonical {
-        effects.push(Effect::PersistPermissionMode {
-            canonical,
-            session_id: Some(session_id),
-            persist: crate::app::actions::PermissionModePersist::BestEffort,
-        });
-    }
-    effects
+    vec![]
 }
 
 /// One Shift+Tab target, either a session mode or a permission on top of the default mode.

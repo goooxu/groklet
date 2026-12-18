@@ -31,7 +31,7 @@ use xai_grok_sampling_types::{
     ChatCompletionChunk, ChatCompletionRequest, ChatCompletionResponse, ConversationRequest,
     ConversationResponse, CreateResponseWrapper, DEFAULT_EXACT_REPETITION_MIN_TOKENS,
     DOOM_LOOP_CHECK_HEADER, EXACT_REPETITION_CHECK_HEADER, MessagesRequestWrapper,
-    ResponseModelMetadata, Result, SamplingError, SentCredential, build_messages_request,
+    ResponseModelMetadata, Result, SamplingError, SentCredential,
     is_check_event, messages, rs,
 };
 
@@ -674,8 +674,9 @@ impl SamplingClient {
         })
     }
 
+    /// Sole active API backend: OpenAI Responses API (`/v1/responses`).
     pub fn api_backend(&self) -> ApiBackend {
-        self.defaults.api_backend.clone()
+        ApiBackend::Responses
     }
 
     /// Give the bearer resolver its pre-send hook before [`Self::post`] reads it.
@@ -1450,7 +1451,7 @@ impl SamplingClient {
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
         };
-        let extra_tool_entries = std::mem::take(&mut request.extra_tool_entries);
+        let extra_tool_entries = request.extra_tool_entries.clone();
         let mut request_body = serde_json::to_value(&request.inner).map_err(|e| {
             tracing::error!("Failed to serialize responses request: {}", e);
             SamplingError::Serialization(e)
@@ -1522,6 +1523,53 @@ impl SamplingClient {
             let should_retry = extract_should_retry(response.headers());
             let bytes = response.bytes().await?;
             let message = user_facing_api_error_message(status, bytes.as_ref());
+            // Automatic fallback for OpenAI Responses API servers that disable SSE streaming.
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && message.to_ascii_lowercase().contains("streaming is disabled")
+            {
+                tracing::info!(
+                    model_id = %model_id,
+                    "responses API server disabled streaming; falling back to non-streaming POST /responses"
+                );
+                request.inner.stream = None;
+                let resp = self.create_response(request).await?;
+                let mut synthesized: Vec<Result<rs::ResponseStreamEvent>> = Vec::new();
+                let mut seq: u64 = 0;
+                for (out_idx, item) in resp.output.iter().enumerate() {
+                    if let rs::OutputItem::Message(msg) = item {
+                        for (c_idx, part) in msg.content.iter().enumerate() {
+                            if let rs::OutputMessageContent::OutputText(ot) = part
+                                && !ot.text.is_empty()
+                            {
+                                synthesized.push(Ok(
+                                    rs::ResponseStreamEvent::ResponseOutputTextDelta(
+                                        rs::ResponseTextDeltaEvent {
+                                            sequence_number: seq,
+                                            item_id: msg.id.clone(),
+                                            output_index: out_idx as u32,
+                                            content_index: c_idx as u32,
+                                            delta: ot.text.clone(),
+                                            logprobs: None,
+                                        },
+                                    ),
+                                ));
+                                seq += 1;
+                            }
+                        }
+                    }
+                }
+                synthesized.push(Ok(rs::ResponseStreamEvent::ResponseCompleted(
+                    rs::ResponseCompletedEvent {
+                        sequence_number: seq,
+                        response: resp,
+                    },
+                )));
+                return Ok((
+                    Box::pin(futures_util::stream::iter(synthesized)),
+                    model_metadata,
+                    None,
+                ));
+            }
             span_timing.span().record(ERROR, message.as_str());
             tracing::error!(
                 status = %status,
@@ -1963,39 +2011,27 @@ impl SamplingClient {
         Ok(())
     }
 
-    /// Send a conversation request using the Chat Completions API (streaming).
+    /// Chat Completions API disabled (OpenAI Responses API only).
     pub async fn conversation_stream(
         &self,
-        mut request: ConversationRequest,
+        _request: ConversationRequest,
     ) -> Result<(
         BoxStream<'static, Result<ChatCompletionChunk>>,
         Option<ResponseModelMetadata>,
     )> {
-        self.apply_conversation_defaults(&mut request)?;
-
-        let trace = request.trace.take();
-        let mut chat_request: ChatCompletionRequest = request.into();
-        if let Some(trace) = trace {
-            chat_request.trace = Some(trace);
-        }
-
-        self.chat_completion_stream(chat_request).await
+        Err(SamplingError::InvalidConfiguration(
+            "Only OpenAI Responses API is supported in this lightweight build.",
+        ))
     }
 
-    /// Send a conversation request using the Chat Completions API (non-streaming).
+    /// Chat Completions API disabled (OpenAI Responses API only).
     pub async fn conversation(
         &self,
-        mut request: ConversationRequest,
+        _request: ConversationRequest,
     ) -> Result<ChatCompletionResponse> {
-        self.apply_conversation_defaults(&mut request)?;
-
-        let trace = request.trace.take();
-        let mut chat_request: ChatCompletionRequest = request.into();
-        if let Some(trace) = trace {
-            chat_request.trace = Some(trace);
-        }
-
-        self.chat_completion(chat_request).await
+        Err(SamplingError::InvalidConfiguration(
+            "Only OpenAI Responses API is supported in this lightweight build.",
+        ))
     }
 
     /// Send a conversation request using the Responses API (streaming).
@@ -2078,72 +2114,27 @@ impl SamplingClient {
         self.create_response(wrapper).await
     }
 
-    /// Send a conversation request using the Anthropic Messages API (streaming).
+    /// Anthropic Messages API disabled (OpenAI Responses API only).
     pub async fn conversation_stream_messages(
         &self,
-        mut request: ConversationRequest,
+        _request: ConversationRequest,
     ) -> Result<(
         BoxStream<'static, Result<messages::MessageStreamEvent>>,
         Option<ResponseModelMetadata>,
     )> {
-        self.apply_conversation_defaults(&mut request)?;
-
-        let trace = request.trace.take();
-        let x_grok_conv_id = request.x_grok_conv_id.clone();
-        let x_grok_req_id = request.x_grok_req_id.clone();
-        let x_grok_session_id = request.x_grok_session_id.clone();
-        let x_grok_turn_idx = request.x_grok_turn_idx.clone();
-        let x_grok_transient_retry = request.x_grok_transient_retry.clone();
-        let x_grok_agent_id = request.x_grok_agent_id.clone();
-
-        let messages_request = build_messages_request(&request);
-
-        let mut wrapper = MessagesRequestWrapper::new(messages_request);
-        wrapper.x_grok_conv_id = x_grok_conv_id;
-        wrapper.x_grok_req_id = x_grok_req_id;
-        wrapper.x_grok_session_id = x_grok_session_id;
-        wrapper.x_grok_turn_idx = x_grok_turn_idx;
-        wrapper.x_grok_transient_retry = x_grok_transient_retry;
-        wrapper.x_grok_agent_id = x_grok_agent_id;
-        wrapper.traceparent = request.traceparent;
-
-        if let Some(trace) = trace {
-            wrapper.trace = Some(trace);
-        }
-
-        self.create_message_stream(wrapper).await
+        Err(SamplingError::InvalidConfiguration(
+            "Only OpenAI Responses API is supported in this lightweight build.",
+        ))
     }
 
-    /// Send a conversation request using the Anthropic Messages API (non-streaming).
+    /// Anthropic Messages API disabled (OpenAI Responses API only).
     pub async fn conversation_messages(
         &self,
-        mut request: ConversationRequest,
+        _request: ConversationRequest,
     ) -> Result<messages::MessagesResponse> {
-        self.apply_conversation_defaults(&mut request)?;
-
-        let trace = request.trace.take();
-        let x_grok_conv_id = request.x_grok_conv_id.clone();
-        let x_grok_req_id = request.x_grok_req_id.clone();
-        let x_grok_session_id = request.x_grok_session_id.clone();
-        let x_grok_turn_idx = request.x_grok_turn_idx.clone();
-        let x_grok_transient_retry = request.x_grok_transient_retry.clone();
-        let x_grok_agent_id = request.x_grok_agent_id.clone();
-
-        let messages_request = build_messages_request(&request);
-
-        let mut wrapper = MessagesRequestWrapper::new(messages_request);
-        wrapper.x_grok_conv_id = x_grok_conv_id;
-        wrapper.x_grok_req_id = x_grok_req_id;
-        wrapper.x_grok_session_id = x_grok_session_id;
-        wrapper.x_grok_turn_idx = x_grok_turn_idx;
-        wrapper.x_grok_transient_retry = x_grok_transient_retry;
-        wrapper.x_grok_agent_id = x_grok_agent_id;
-
-        if let Some(trace) = trace {
-            wrapper.trace = Some(trace);
-        }
-
-        self.create_message(wrapper).await
+        Err(SamplingError::InvalidConfiguration(
+            "Only OpenAI Responses API is supported in this lightweight build.",
+        ))
     }
 
     /// Backend-aware streaming call that collects the full response.
@@ -2165,26 +2156,11 @@ impl SamplingClient {
     ) -> Result<ConversationResponse> {
         let request_id = crate::types::RequestId::random();
         let length_policy = request.length_policy;
-        let result = match self.api_backend() {
-            ApiBackend::ChatCompletions => {
-                let (raw, meta) = self.conversation_stream(request).await?;
-                let events =
-                    crate::stream::stream_chat_completions(raw, meta, request_id, idle_timeout);
-                crate::stream::collect_response(events).await
-            }
-            ApiBackend::Responses => {
-                let (raw, meta, doom_loop) = self.conversation_stream_responses(request).await?;
-                let events =
-                    crate::stream::stream_responses(raw, meta, request_id, idle_timeout, doom_loop);
-                crate::stream::collect_response(events).await
-            }
-            ApiBackend::Messages => {
-                let (raw, meta) = self.conversation_stream_messages(request).await?;
-                let events = crate::stream::stream_messages(raw, meta, request_id, idle_timeout);
-                crate::stream::collect_response(events).await
-            }
-        };
-        let response = result
+        let (raw, meta, doom_loop) = self.conversation_stream_responses(request).await?;
+        let events =
+            crate::stream::stream_responses(raw, meta, request_id, idle_timeout, doom_loop);
+        let response = crate::stream::collect_response(events)
+            .await
             .map(|(response, _metrics)| response)
             .map_err(stream_collect_error)?;
         apply_length_policy(length_policy, response)

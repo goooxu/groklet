@@ -7,12 +7,12 @@ use super::setters::{
     set_confirm_before_rewind_inner, set_contextual_hint_inner, set_default_model_inner,
     set_default_selected_permission_inner, set_display_refresh_auto_cadence_inner,
     set_follow_up_behavior_inner, set_fork_secondary_model_inner, set_group_tool_verbs_inner,
-    set_hunk_tracker_mode_inner, set_invert_scroll_inner, set_keep_text_selection_inner,
+    set_invert_scroll_inner, set_keep_text_selection_inner,
     set_max_thoughts_width_inner, set_multiline_mode, set_page_flip_on_send_inner,
     set_prompt_suggestions_inner, set_remember_tool_approvals_inner, set_render_mermaid_inner,
     set_respect_manual_folds_inner, set_screen_mode_inner, set_scroll_lines_inner,
     set_scroll_mode_inner, set_scroll_speed_inner, set_show_thinking_blocks_inner,
-    set_show_tips_inner, set_simple_mode_inner, set_theme_inner, set_timeline_inner,
+    set_simple_mode_inner, set_theme_inner, set_timeline_inner,
     set_timestamps, set_timestamps_inner, set_vim_mode_inner, set_voice_capture_mode_inner,
     set_voice_keybind_enabled_inner, set_voice_stt_language_inner,
 };
@@ -49,7 +49,6 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
     // Capture app-level fields before the mut-borrow loop.
     let coding_data_sharing_opt_out_from_app = app.coding_data_retention_opt_out;
     let coding_data_sharing_lock_from_app = app.coding_data_sharing_lock();
-    let show_tips_from_app = app.show_tips;
     let auto_update_from_app = app.auto_update;
     let respect_manual_folds_from_app = app.appearance.scrollback.scroll.respect_manual_folds;
     let auto_mode_gate_from_app = app.auto_mode_gate;
@@ -85,7 +84,6 @@ pub(crate) fn refresh_open_settings_modals(app: &mut AppView) {
                 coding_data_sharing_lock: coding_data_sharing_lock_from_app,
                 // Prefer optimistic pending over confirmed active.
                 plan_mode_active: agent.plan_mode_pending.unwrap_or(agent.plan_mode_active),
-                show_tips: show_tips_from_app,
                 auto_update: auto_update_from_app,
                 vim_mode: crate::appearance::cache::load_vim_mode(),
                 scroll_speed: crate::appearance::cache::load_scroll_speed(),
@@ -191,7 +189,6 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
     // Capture app-level fields before the mut-borrow on the agent.
     let coding_data_sharing_opt_out_from_app = app.coding_data_retention_opt_out;
     let coding_data_sharing_lock_from_app = app.coding_data_sharing_lock();
-    let show_tips_from_app = app.show_tips;
     let auto_update_from_app = app.auto_update;
     let respect_manual_folds_from_app = app.appearance.scrollback.scroll.respect_manual_folds;
     let auto_mode_gate_from_app = app.auto_mode_gate;
@@ -240,7 +237,6 @@ pub(in crate::app::dispatch) fn dispatch_open_settings(
         coding_data_sharing_lock: coding_data_sharing_lock_from_app,
         // Prefer optimistic pending over confirmed active.
         plan_mode_active: agent.plan_mode_pending.unwrap_or(agent.plan_mode_active),
-        show_tips: show_tips_from_app,
         auto_update: auto_update_from_app,
         vim_mode: crate::appearance::cache::load_vim_mode(),
         scroll_speed: crate::appearance::cache::load_scroll_speed(),
@@ -629,7 +625,6 @@ pub(crate) fn build_pager_snapshot(app: &AppView) -> crate::settings::PagerLocal
         coding_data_sharing_opt_out: app.coding_data_retention_opt_out,
         coding_data_sharing_lock: app.coding_data_sharing_lock(),
         plan_mode_active: agent_plan_mode(app),
-        show_tips: app.show_tips,
         auto_update: app.auto_update,
         vim_mode: crate::appearance::cache::load_vim_mode(),
         scroll_speed: crate::appearance::cache::load_scroll_speed(),
@@ -775,14 +770,9 @@ pub(in crate::app::dispatch) fn action_for_reset(
             Some(Action::SetPlanMode(crate::app::actions::PlanModeKind::On))
         }
         // show_tips / auto_update / display_refresh_auto_cadence: direct bool.
-        ("show_tips", SettingValue::Bool(b)) => Some(Action::SetShowTips(*b)),
         ("auto_update", SettingValue::Bool(b)) => Some(Action::SetAutoUpdate(*b)),
         ("display_refresh_auto_cadence", SettingValue::Bool(b)) => {
             Some(Action::SetDisplayRefreshAutoCadence(*b))
-        }
-        // hunk_tracker_mode: canonical enum string round-trip.
-        ("hunk_tracker_mode", SettingValue::Enum(s)) => {
-            Some(Action::SetHunkTrackerMode((*s).to_string()))
         }
         ("screen_mode", SettingValue::Enum(s)) => Some(Action::SetScreenMode((*s).to_string())),
         ("voice_keybind_enabled", SettingValue::Bool(b)) => {
@@ -1055,10 +1045,6 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
                 set_render_mermaid_inner(kind);
             }
         }
-        // hunk_tracker_mode: restore the in-memory ui mirror.
-        ("hunk_tracker_mode", SettingValue::Enum(s)) => {
-            set_hunk_tracker_mode_inner(app, crate::settings::canonical_hunk_tracker_mode(Some(s)));
-        }
         ("screen_mode", SettingValue::Enum(s)) => {
             set_screen_mode_inner(app, crate::settings::canonical_screen_mode(Some(s)));
         }
@@ -1076,14 +1062,6 @@ pub(in crate::app::dispatch) fn apply_setting_rollback(
                 app,
                 crate::settings::canonical_voice_stt_language(Some(s)),
             );
-        }
-        // show_tips / auto_update: if the rollback equals the effective default, restore to None (keeps the mirror in sync with disk)
-        ("show_tips", SettingValue::Bool(b)) => {
-            if Some(*b) == pr13_effective_default("show_tips") {
-                app.show_tips = None;
-            } else {
-                set_show_tips_inner(app, *b);
-            }
         }
         ("auto_update", SettingValue::Bool(b)) => {
             if Some(*b) == pr13_effective_default("auto_update") {

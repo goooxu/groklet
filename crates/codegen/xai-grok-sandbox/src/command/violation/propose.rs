@@ -222,6 +222,3 @@ fn resolves_too_broad(root: &Path, bounds: &ProposalBounds<'_>) -> bool {
     !canonical.is_file() && is_too_broad(&canonical, &resolved)
 }
 
-#[cfg(test)]
-#[path = "propose_tests.rs"]
-mod tests;

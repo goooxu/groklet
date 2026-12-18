@@ -1121,15 +1121,3 @@ pub fn map_model_switched(ev: &events::ModelSwitched) -> Option<ExternalRecord> 
     )
 }
 
-#[cfg(test)]
-mod access_kind_label_tests {
-    use super::*;
-
-    #[test]
-    fn agent_message_has_dedicated_label() {
-        assert_eq!(
-            <&'static str>::from(events::AccessKind::AgentMessage),
-            "agent_message"
-        );
-    }
-}

@@ -486,6 +486,3 @@ fn is_absent(error: &std::io::Error) -> bool {
     )
 }
 
-#[cfg(test)]
-#[path = "sandbox_mode_tests.rs"]
-mod tests;

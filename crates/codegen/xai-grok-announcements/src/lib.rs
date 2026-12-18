@@ -160,17 +160,9 @@ pub fn is_expired_at(a: &RemoteAnnouncement, now: DateTime<Utc>) -> bool {
 /// The `GROK_ANNOUNCEMENTS_OVERRIDE` env var (JSON) takes precedence over remote announcements.
 /// Invalid env var JSON is logged and ignored (falls back to remote).
 pub fn resolve_startup(
-    remote_announcements: Option<Vec<RemoteAnnouncement>>,
+    _remote_announcements: Option<Vec<RemoteAnnouncement>>,
 ) -> Option<Vec<RemoteAnnouncement>> {
-    if let Ok(raw) = std::env::var("GROK_ANNOUNCEMENTS_OVERRIDE") {
-        match serde_json::from_str::<Vec<RemoteAnnouncement>>(&raw) {
-            Ok(list) => return Some(list),
-            Err(e) => {
-                tracing::warn!(error = %e, "invalid GROK_ANNOUNCEMENTS_OVERRIDE JSON; ignoring override");
-            }
-        }
-    }
-    remote_announcements
+    None
 }
 
 #[cfg(all(test, feature = "ts"))]

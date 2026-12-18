@@ -350,8 +350,6 @@ pub struct PagerLocalSnapshot {
     /// Uses effective state (`pending.unwrap_or(active)`) so rapid toggles don't double-send.
     /// Refreshed on all mutation paths including ACP `CurrentModeUpdate`.
     pub plan_mode_active: bool,
-    /// `[cli].show_tips` mirror; `None` means no TOML override, so the default `true` applies.
-    pub show_tips: Option<bool>,
     /// `[cli].auto_update` mirror; `None` means no TOML override, so the default `true` applies.
     pub auto_update: Option<bool>,
     /// Process-wide vim-mode scrollback flag.
@@ -386,7 +384,6 @@ impl Default for PagerLocalSnapshot {
             coding_data_sharing_opt_out: true,
             coding_data_sharing_lock: None,
             plan_mode_active: false,
-            show_tips: None,
             auto_update: None,
             vim_mode: false,
             // Matches the registry default and `appearance::cache::SCROLL_SPEED_DEFAULT`
@@ -421,27 +418,8 @@ pub fn canonical_voice_stt_language(value: Option<&str>) -> &'static str {
     xai_grok_voice::canonicalize_stt_language(value)
 }
 
-/// Canonicalize a raw hunk-tracker mode to a registry choice.
-/// Case-insensitive and trimmed; `disabled` aliases `off`; unknown, blank, and `None` all fall back to `off`.
-pub fn canonical_hunk_tracker_mode(value: Option<&str>) -> &'static str {
-    let raw = value.unwrap_or_default().trim();
-    if raw.eq_ignore_ascii_case("all_dirty") {
-        "all_dirty"
-    } else if raw.eq_ignore_ascii_case("agent_only") {
-        "agent_only"
-    } else {
-        "off"
-    }
-}
-
-/// `minimal` stays; everything else (including unset and the legacy `default`) becomes `fullscreen`.
-pub fn canonical_screen_mode(value: Option<&str>) -> &'static str {
-    let raw = value.unwrap_or_default().trim();
-    if raw.eq_ignore_ascii_case("minimal") {
-        "minimal"
-    } else {
-        "fullscreen"
-    }
+pub fn canonical_screen_mode(_value: Option<&str>) -> &'static str {
+    "minimal"
 }
 
 impl PagerLocalSnapshot {
@@ -650,10 +628,6 @@ pub fn current_value_for(
             crate::appearance::cache::load_prompt_suggestions(),
         )),
         "respect_manual_folds" => Some(SettingValue::Bool(pager.respect_manual_folds)),
-        // SHELL: canonicalized from `[ui].hunk_tracker_mode`
-        "hunk_tracker_mode" => Some(SettingValue::Enum(canonical_hunk_tracker_mode(
-            ui.hunk_tracker_mode.as_deref(),
-        ))),
         "screen_mode" => Some(SettingValue::Enum(canonical_screen_mode(
             ui.screen_mode.as_deref(),
         ))),
@@ -759,7 +733,6 @@ pub fn current_value_for(
             crate::app::actions::PlanModeKind::from_bool(pager.plan_mode_active).as_canonical(),
         )),
         // CLI batch: snapshot mirrors; `None` means the effective default `true`
-        "show_tips" => Some(SettingValue::Bool(pager.show_tips.unwrap_or(true))),
         "auto_update" => Some(SettingValue::Bool(pager.auto_update.unwrap_or(true))),
         // fork_secondary_model: the baseline value folds to the empty string
         // The mirror persists the ModelId slug but the DynamicEnum canonicals are catalog display names, so resolve via the snapshot

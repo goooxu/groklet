@@ -130,6 +130,3 @@ fn wait_catalog_prefetch<E>(
     }
 }
 
-#[cfg(test)]
-#[path = "prefetch_tests.rs"]
-mod tests;

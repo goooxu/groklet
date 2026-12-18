@@ -873,24 +873,18 @@ impl AgentView {
                                         .scrollback
                                         .entry_screen_area(idx, self.pane_areas.scrollback)
                                         .is_some_and(|(a, _, _)| click_row == a.y);
-                                let (last_click, show_word_select_tip) =
+                                let (last_click, _show_word_select_tip) =
                                     self.handle_scrollback_click(now, idx, header_row_click);
                                 self.last_click = last_click;
-                                if show_word_select_tip {
-                                    return InputOutcome::Action(Action::ShowWordSelectTip);
-                                }
                                 return InputOutcome::Changed;
                             }
                         } else if let Some((last_time, last_idx, last_count)) = self.last_click
                             && now.duration_since(last_time).as_millis() < MULTI_CLICK_TIMEOUT_MS
                             && last_count >= 2
                         {
-                            let (last_click, show_word_select_tip) =
+                            let (last_click, _show_word_select_tip) =
                                 self.handle_scrollback_click(now, last_idx, false);
                             self.last_click = last_click;
-                            if show_word_select_tip {
-                                return InputOutcome::Action(Action::ShowWordSelectTip);
-                            }
                             return InputOutcome::Changed;
                         }
                         if had_pending_text_drag {

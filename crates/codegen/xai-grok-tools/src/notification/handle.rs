@@ -265,6 +265,7 @@ impl ToolNotificationHandle {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn durable_targets(&self) -> DurableNotificationTargets {
         if self.targets.iter().any(|target| {
             matches!(target, ToolNotificationTarget::Acknowledged(sender) if !sender.is_closed())

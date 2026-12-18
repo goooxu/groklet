@@ -3625,7 +3625,6 @@ fn workspace_shared_auth_provider_uses_workspace_config() {
         server_id: Some("server-1".to_string()),
         alpha_test_key: None,
         allow_insecure_ws: true,
-        diag: None,
         on_handshake_refused: None,
     };
     let config = WorkspaceConfig::new_for_proxy(

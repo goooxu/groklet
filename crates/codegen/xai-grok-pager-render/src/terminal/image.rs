@@ -244,31 +244,7 @@ pub fn prepare_kitty_overlay_image_bytes(image_data: &[u8]) -> Option<Vec<u8>> {
         return Some(png);
     }
 
-    let img = image::ImageReader::new(std::io::Cursor::new(image_data))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
-
-    let mut png = Vec::new();
-    {
-        use image::ExtendedColorType;
-        use image::ImageEncoder;
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-
-        let rgba = img.to_rgba8();
-        let encoder =
-            PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);
-        encoder
-            .write_image(
-                rgba.as_raw(),
-                rgba.width(),
-                rgba.height(),
-                ExtendedColorType::Rgba8,
-            )
-            .ok()?;
-    }
-    Some(png)
+    None
 }
 
 /// Convert image bytes to PNG via macOS `sips` using temp files.

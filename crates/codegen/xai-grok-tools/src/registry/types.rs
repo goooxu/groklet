@@ -1,7 +1,7 @@
 use crate::{
     computer::types::{AsyncFileSystem, TerminalBackend},
     implementations::{
-        codex, grok_build, grok_build_concise, grok_build_hashline, opencode,
+        grok_build, opencode,
         skills::types::SkillInfo,
     },
     notification::ToolNotificationHandle,
@@ -711,13 +711,13 @@ impl ToolRegistryBuilder {
                 grok_build::SearchReplaceTool,
                 grok_build::search_replace::SearchReplaceParams,
             >();
+        b.register::<opencode::OpenCodeWriteTool>();
         b.register_with_params::<grok_build::ListDirTool, grok_build::list_dir::ListDirParams>();
         b.register_with_params::<grok_build::GrepTool, grok_build::grep::GrepParams>();
         b.register::<grok_build::KillTaskTool>();
         b.register::<grok_build::KillTerminalCommandTool>();
         b.register::<grok_build::TodoWriteTool>();
         b.register::<grok_build::UpdateGoalTool>();
-        b.register::<grok_build::WorkflowTool>();
         b.register::<grok_build::TaskOutputTool>();
         b.register_with_params::<
                 grok_build::GetTerminalCommandOutputTool,
@@ -726,68 +726,11 @@ impl ToolRegistryBuilder {
         b.register::<grok_build::WaitTasksTool>();
         b.register_with_params::<grok_build::TaskTool, grok_build::task::TaskParams>();
         b.register::<grok_build::SendSubagentMessageTool>();
-        b.register::<grok_build::SendFeedbackTool>();
-        b.register::<grok_build::WebSearchTool>();
-        b.register_with_params::<grok_build::WebFetchTool, grok_build::web_fetch::WebFetchParams>();
-        b.register::<grok_build::LspTool>();
-        b.register::<grok_build::ImageGenTool>();
-        b.register::<grok_build::ImageEditTool>();
-        b.register::<grok_build::ImageToVideoTool>();
-        b.register::<grok_build::ReferenceToVideoTool>();
-        b.register::<grok_build::EnterPlanModeTool>();
-        b.register::<grok_build::ExitPlanModeTool>();
         b.register_with_params::<
                 grok_build::AskUserQuestionTool,
                 grok_build::ask_user_question::AskUserQuestionParams,
             >();
         b.register::<grok_build::MonitorTool>();
-        b.register::<grok_build::SchedulerCreateTool>();
-        b.register::<grok_build::SchedulerDeleteTool>();
-        b.register::<grok_build::SchedulerListTool>();
-        b.register::<codex::apply_patch::ApplyPatchTool>();
-        b.register::<codex::list_dir::CodexListDirTool>();
-        b.register::<codex::grep_files::CodexGrepFilesTool>();
-        b.register::<codex::read_file::CodexReadFileTool>();
-        b.register::<opencode::OpenCodeBashTool>();
-        b.register::<opencode::OpenCodeReadTool>();
-        b.register::<opencode::OpenCodeEditTool>();
-        b.register::<opencode::OpenCodeWriteTool>();
-        b.register::<opencode::OpenCodeGrepTool>();
-        b.register::<opencode::OpenCodeGlobTool>();
-        b.register::<opencode::OpenCodeTodoWriteTool>();
-        b.register::<opencode::OpenCodeSkillTool>();
-        b.register::<crate::implementations::memory::search_tool::MemorySearchImpl>();
-        b.register::<crate::implementations::memory::get_tool::MemoryGetImpl>();
-        b.register::<crate::implementations::search_tool::SearchTool>();
-        b.register_with_params::<
-                crate::implementations::use_tool::UseTool,
-                crate::implementations::use_tool::UseToolParams,
-            >();
-        b.register_with_params::<
-                grok_build_concise::ReadFileConciseTool,
-                grok_build::read_file::ReadFileParams,
-            >();
-        b.register_with_params::<
-                grok_build_concise::SearchReplaceConciseTool,
-                grok_build::search_replace::SearchReplaceParams,
-            >();
-        b.register_with_params::<
-                grok_build_concise::BashConciseTool,
-                grok_build::bash::BashParams,
-            >();
-        b.register_with_params::<
-                grok_build_hashline::HashlineReadTool,
-                grok_build_hashline::config::HashlineSchemeParams,
-            >();
-        b.register_with_params::<
-                grok_build_hashline::HashlineEditTool,
-                grok_build_hashline::config::HashlineSchemeParams,
-            >();
-        b.register_with_params::<
-                grok_build_hashline::HashlineGrepTool,
-                grok_build_hashline::config::HashlineSchemeParams,
-            >();
-        b.register_reminder(crate::reminders::LspDiagnosticsReminder);
         b.register_reminder(crate::reminders::TaskCompletionReminder);
         b.register_reminder(SkillDiscoveryReminder);
         for pack in tool_packs().lock().iter() {

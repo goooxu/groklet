@@ -44,7 +44,6 @@ documented = { workspace = true }
 vte = { workspace = true }
 
 # System appearance detection (dark/light mode)
-dark-light = "2"
 
 # Utilities
 strum = { workspace = true }
@@ -81,7 +80,6 @@ base64 = { workspace = true }
 blake3 = { workspace = true }
 
 # Image decoding/resizing for clipboard image validation before send
-image = { workspace = true, features = ["png", "jpeg", "tiff", "gif", "webp"] }
 
 # ID generation
 uuid = { workspace = true, features = ["v4"] }

@@ -7,13 +7,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use strum::{AsRefStr, Display, EnumIter, EnumString, IntoStaticStr};
-use xai_grok_tools::implementations::codex;
 use xai_grok_tools::implementations::grok_build;
-use xai_grok_tools::implementations::grok_build_concise;
-use xai_grok_tools::implementations::memory;
 use xai_grok_tools::implementations::opencode;
-use xai_grok_tools::implementations::search_tool;
-use xai_grok_tools::implementations::use_tool;
 use xai_grok_tools::registry::types::{ToolConfig, ToolServerConfig};
 /// Process-global registry of externally-provided toolset presets.
 /// Public presets are enumerated; internal presets resolve only via [`toolset_for_preset`] and never appear in the manifest.
@@ -144,67 +139,21 @@ fn kill_task_tool_config() -> ToolConfig {
 pub fn workspace_grok_build_toolset() -> ToolServerConfig {
     let mut tools = default_grok_build_toolset().tools;
     tools.push((&opencode::OpenCodeWriteTool).into());
-    tools.push((&grok_build::EnterPlanModeTool).into());
-    tools.push((&grok_build::ExitPlanModeTool).into());
     tools.push((&grok_build::AskUserQuestionTool).into());
-    tools.push((&grok_build::WebSearchTool).into());
-    tools.push((&grok_build::ImageGenTool).into());
-    tools.push((&grok_build::ImageToVideoTool).into());
-    tools.push((&grok_build::ReferenceToVideoTool).into());
-    tools.push((&grok_build::WebFetchTool).into());
-    tools.push((&memory::search_tool::MemorySearchImpl).into());
-    tools.push((&memory::get_tool::MemoryGetImpl).into());
-    tools.push((&grok_build::LspTool).into());
     ToolServerConfig {
         tools,
         behavior_preset: None,
     }
 }
-/// Fully qualified ids of the workspace tools that call the Grok API with the workspace server's own credential.
-/// A server whose credential only serves the hub cannot run them, so it neither advertises nor serves them.
+/// Fully qualified ids of API-backed workspace tools (empty in pure-local build).
 pub fn api_backed_tool_ids() -> Vec<String> {
-    #[allow(unused_mut)]
-    let mut ids = vec![
-        ToolConfig::from(&grok_build::WebSearchTool).id,
-        ToolConfig::from(&grok_build::ImageGenTool).id,
-        ToolConfig::from(&grok_build::ImageToVideoTool).id,
-        ToolConfig::from(&grok_build::ReferenceToVideoTool).id,
-    ];
-    ids
-}
-/// Toolset for the `grok-computer` (workspace/sandbox) preset.
-fn grok_computer_toolset() -> ToolServerConfig {
-    #[allow(unused_mut)]
-    let mut tools = vec![
-        bash_tool_config(),
-        (&grok_build::ReadFileTool).into(),
-        (&grok_build::SearchReplaceTool).into(),
-        (&opencode::OpenCodeWriteTool).into(),
-        (&grok_build::ListDirTool).into(),
-        (&grok_build::GrepTool).into(),
-        (&grok_build::KillTerminalCommandTool).into(),
-        (&grok_build::GetTerminalCommandOutputTool).into(),
-        (&grok_build::SchedulerCreateTool).into(),
-        (&grok_build::SchedulerDeleteTool).into(),
-        (&grok_build::SchedulerListTool).into(),
-    ];
-    ToolServerConfig {
-        tools,
-        behavior_preset: None,
-    }
+    Vec::new()
 }
 /// Every named toolset preset, as `(normalized_name, config)` pairs.
-/// Single source of truth: [`toolset_for_preset`] resolves through this table, and coverage tests iterate it.
-/// A new preset is covered the moment it becomes resolvable.
 fn native_toolset_presets() -> Vec<(&'static str, ToolServerConfig)> {
     vec![
         ("grok-build", workspace_grok_build_toolset()),
-        ("grok-build-concise", grok_build_concise_toolset()),
-        ("grok-build-plan", grok_build_plan_toolset()),
-        ("codex", codex_toolset()),
         ("explore", explore_toolset()),
-        ("plan", plan_toolset()),
-        ("grok-computer", grok_computer_toolset()),
     ]
 }
 /// Every named **public** toolset preset (native and externally registered public presets), as `(name, config)` pairs.
@@ -240,13 +189,11 @@ pub fn toolset_for_preset(preset: &str) -> Option<ToolServerConfig> {
         .or_else(|| registered_toolset_preset(&normalized))
 }
 fn default_grok_build_toolset() -> ToolServerConfig {
-    grok_build_core_toolset_with(true, true)
+    grok_build_core_toolset_with(false, false)
 }
 fn default_agent_toolset() -> ToolServerConfig {
-    grok_build_core_toolset(true)
+    grok_build_core_toolset(false)
 }
-/// Same as the parent grok-build list, without `workflow`.
-/// The usual `general-purpose` spawn path must not add that tool and then strip it.
 fn general_purpose_toolset() -> ToolServerConfig {
     grok_build_core_toolset(false)
 }
@@ -254,10 +201,10 @@ fn grok_build_core_toolset(include_workflow: bool) -> ToolServerConfig {
     grok_build_core_toolset_with(include_workflow, false)
 }
 fn grok_build_core_toolset_with(
-    include_workflow: bool,
-    include_send_feedback: bool,
+    _include_workflow: bool,
+    _include_send_feedback: bool,
 ) -> ToolServerConfig {
-    let mut tools = vec![
+    let tools = vec![
         bash_tool_config(),
         (&grok_build::ReadFileTool).into(),
         (&grok_build::SearchReplaceTool).into(),
@@ -268,91 +215,24 @@ fn grok_build_core_toolset_with(
         task_output_tool_config(),
         wait_tasks_tool_config(),
         task_tool_config(),
-        (&grok_build::SchedulerCreateTool).into(),
-        (&grok_build::SchedulerDeleteTool).into(),
-        (&grok_build::SchedulerListTool).into(),
         (&grok_build::MonitorTool).into(),
-        (&search_tool::SearchTool).into(),
-        (&use_tool::UseTool).into(),
         (&grok_build::UpdateGoalTool).into(),
     ];
-    if include_workflow {
-        tools.push((&grok_build::WorkflowTool).into());
-    }
-    if include_send_feedback {
-        tools.push((&grok_build::SendFeedbackTool).into());
-    }
     ToolServerConfig {
         tools,
         behavior_preset: None,
     }
 }
 fn grok_build_concise_toolset() -> ToolServerConfig {
-    ToolServerConfig {
-        tools: vec![
-            (&grok_build_concise::BashConciseTool).into(),
-            (&grok_build_concise::ReadFileConciseTool).into(),
-            (&grok_build_concise::SearchReplaceConciseTool).into(),
-            (&grok_build::ListDirTool).into(),
-            (&grok_build::GrepTool).into(),
-            kill_task_tool_config(),
-            (&grok_build::TodoWriteTool).into(),
-            task_output_tool_config(),
-            (&grok_build::SchedulerCreateTool).into(),
-            (&grok_build::SchedulerDeleteTool).into(),
-            (&grok_build::SchedulerListTool).into(),
-            (&grok_build::MonitorTool).into(),
-            (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
-        ],
-        behavior_preset: None,
-    }
+    grok_build_core_toolset(false)
 }
-/// Hashline toolset: anchor-based read/edit/search and standard utilities.
-/// `hashline_tools` should be the 3 hashline `ToolConfig` entries; they carry the scheme parameters as tool params.
 pub fn grok_build_hashline_toolset(
-    hashline_tools: Vec<xai_grok_tools::registry::types::ToolConfig>,
+    _hashline_tools: Vec<xai_grok_tools::registry::types::ToolConfig>,
 ) -> ToolServerConfig {
-    let mut tools: Vec<xai_grok_tools::registry::types::ToolConfig> = vec![bash_tool_config()];
-    tools.extend(hashline_tools);
-    tools.extend([
-        (&grok_build::ListDirTool).into(),
-        kill_task_tool_config(),
-        (&grok_build::TodoWriteTool).into(),
-        task_output_tool_config(),
-        wait_tasks_tool_config(),
-        task_tool_config(),
-        (&grok_build::WebSearchTool).into(),
-        (&grok_build::SchedulerCreateTool).into(),
-        (&grok_build::SchedulerDeleteTool).into(),
-        (&grok_build::SchedulerListTool).into(),
-        (&grok_build::MonitorTool).into(),
-        (&search_tool::SearchTool).into(),
-        (&use_tool::UseTool).into(),
-        (&grok_build::UpdateGoalTool).into(),
-        (&grok_build::WorkflowTool).into(),
-    ]);
-    ToolServerConfig {
-        tools,
-        behavior_preset: None,
-    }
+    grok_build_core_toolset(false)
 }
 fn codex_toolset() -> ToolServerConfig {
-    ToolServerConfig {
-        tools: vec![
-            bash_tool_config(),
-            (&codex::CodexReadFileTool).into(),
-            (&codex::ApplyPatchTool).into(),
-            (&codex::CodexListDirTool).into(),
-            (&codex::CodexGrepFilesTool).into(),
-            kill_task_tool_config(),
-            (&grok_build::TodoWriteTool).into(),
-            task_output_tool_config(),
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
-        ],
-        behavior_preset: None,
-    }
+    grok_build_core_toolset(false)
 }
 /// Read-only toolset for the explore subagent.
 /// `run_terminal_command` is omitted so exploration cannot mutate the workspace — the toolset enforces read-only, not just the prompt.
@@ -386,88 +266,30 @@ fn plan_toolset() -> ToolServerConfig {
 /// Extends the default `grok-build` toolset with plan mode tools.
 /// This allows the agent to enter a structured planning phase before writing code, with user-approved plans.
 fn grok_build_plan_toolset() -> ToolServerConfig {
-    ToolServerConfig {
-        tools: vec![
-            // Standard grok-build tools
-            bash_tool_config(),
-            (&grok_build::ReadFileTool).into(),
-            (&grok_build::SearchReplaceTool).into(),
-            (&grok_build::ListDirTool).into(),
-            (&grok_build::GrepTool).into(),
-            kill_task_tool_config(),
-            (&grok_build::TodoWriteTool).into(),
-            task_output_tool_config(),
-            task_tool_config(),
-            (&grok_build::SchedulerCreateTool).into(),
-            (&grok_build::SchedulerDeleteTool).into(),
-            (&grok_build::SchedulerListTool).into(),
-            (&grok_build::MonitorTool).into(),
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
-            (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
-            // Plan mode tools
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
-            (&grok_build::AskUserQuestionTool).into(),
-        ],
-        behavior_preset: None,
-    }
+    grok_build_ask_user_toolset()
 }
-/// Orchestrator toolset: read/search/orchestration tools only. No terminal execution, no file editing.
-/// The orchestrator delegates all execution and file modification to subagents.
 fn orchestrator_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
-            // Research tools
             bash_tool_config(),
             (&grok_build::ReadFileTool).into(),
             (&grok_build::ListDirTool).into(),
             (&grok_build::GrepTool).into(),
-            // Subagent orchestration
             task_tool_config(),
             task_output_tool_config(),
             wait_tasks_tool_config(),
             kill_task_tool_config(),
-            // Skills and MCP
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
-            // Planning and user interaction
             (&grok_build::TodoWriteTool).into(),
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
-            // Scheduling and monitoring
-            (&grok_build::SchedulerCreateTool).into(),
-            (&grok_build::SchedulerDeleteTool).into(),
-            (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
-            // Web tools
-            (&grok_build::WebSearchTool).into(),
-            (&grok_build::WebFetchTool).into(),
-            // Imagine
-            (&grok_build::ImageGenTool).into(),
-            (&grok_build::ImageToVideoTool).into(),
-            (&grok_build::ReferenceToVideoTool).into(),
-            // Memory
-            (&memory::MemorySearchImpl).into(),
-            (&memory::MemoryGetImpl).into(),
-            // Intentionally excluded:
-            // - SearchReplaceTool (no file editing; delegate to subagents)
-            // - OpenCodeWriteTool (no file writing; delegate to subagents)
         ],
         behavior_preset: None,
     }
 }
-/// Same as `grok_build_plan_toolset` but excludes `TaskTool`, `TaskOutputTool`, and `KillTaskTool`.
-/// Use this when the shell does not have subagent infrastructure wired up.
 fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
-            // Standard grok-build tools, minus TaskTool only
-            // KillTaskTool and TaskOutputTool are kept because BashTool's background mode requires them
             bash_tool_config(),
             (&grok_build::ReadFileTool).into(),
             (&grok_build::SearchReplaceTool).into(),
@@ -476,23 +298,13 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
             task_output_tool_config(),
-            (&grok_build::SchedulerCreateTool).into(),
-            (&grok_build::SchedulerDeleteTool).into(),
-            (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
-            // Plan mode tools
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
     }
 }
-/// Same as `default_grok_build_toolset` with the `AskUserQuestionTool` added, allowing the agent to ask structured questions without full plan mode.
 fn grok_build_ask_user_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
@@ -506,14 +318,8 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             task_output_tool_config(),
             wait_tasks_tool_config(),
             task_tool_config(),
-            (&grok_build::SchedulerCreateTool).into(),
-            (&grok_build::SchedulerDeleteTool).into(),
-            (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,

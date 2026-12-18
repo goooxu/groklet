@@ -20,34 +20,17 @@ use xai_fast_worktree::{
 const SCHEMA_VERSION: u32 = 2;
 #[derive(Clone, Debug, clap::Args)]
 #[command(
-    after_help = "Lists every top-level directory in the grok home, largest first, then every \
-worktree under `worktrees/` and `worktree_pool/` with its size, age, and label. To reclaim space, preview a sweep with \
-`grok worktree gc --max-age 7d --dry-run`: without `--max-age`, gc expires nothing, it \
-visits only worktrees the registry tracks, and it keeps a worktree whose work \
-it cannot find elsewhere. Inspect Grove artifacts with `grok worktree redirect list <mount>` \
-and purge them with `grok worktree clean-artifacts <mount> --yes`."
+    after_help = "Lists every top-level directory in the grok home, largest first."
 )]
 pub struct DiskUsageArgs {
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
-    /// Purge live redirect contents and ownership-proven orphan jails.
-    #[arg(long, requires = "yes", group = "clean_mode")]
-    pub clean: bool,
-    /// Delete only ownership-proven orphan redirect jails.
-    #[arg(long, requires = "yes", group = "clean_mode")]
-    pub clean_orphaned: bool,
-    /// Confirm an irreversible redirect cleanup.
-    #[arg(long, requires = "clean_mode")]
-    pub yes: bool,
 }
 pub fn run(args: DiskUsageArgs) -> Result<()> {
     run_inner(args)
 }
 fn run_inner(args: DiskUsageArgs) -> Result<()> {
-    if args.clean || args.clean_orphaned {
-        anyhow::bail!("redirect cleanup is not available in this build");
-    }
     let grok_home = resolve_grok_home()?;
     let mut out = std::io::stdout().lock();
     let present = grok_home

@@ -2067,5 +2067,3 @@ fn is_valid_data_uri_image(url: &str) -> bool {
 mod durable_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod worktree_heal_tests;

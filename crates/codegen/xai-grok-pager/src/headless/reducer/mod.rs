@@ -9,10 +9,8 @@ use serde_json::{Value, json};
 use crate::headless::OutputFormat;
 
 mod acp;
-mod messages;
 
 use self::acp::AcpReducer;
-use self::messages::MessagesReducer;
 use xai_grok_shell::extensions::notification::ResponseUsage;
 
 /// Serialize a wire line, degrading to an `error` line rather than panicking.
@@ -432,7 +430,6 @@ pub(crate) trait Reducer {
 pub(crate) fn reducer_for(format: OutputFormat) -> Option<Box<dyn Reducer>> {
     match format {
         OutputFormat::StreamingJson => Some(Box::new(AcpReducer)),
-        OutputFormat::StreamingMessagesJson => Some(Box::new(MessagesReducer::new())),
         OutputFormat::Plain | OutputFormat::Json => None,
     }
 }

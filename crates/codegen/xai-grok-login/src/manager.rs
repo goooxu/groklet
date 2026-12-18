@@ -2027,6 +2027,3 @@ const _: fn() = || {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<AuthManager>();
 };
-#[cfg(test)]
-#[path = "manager_tests.rs"]
-mod tests;

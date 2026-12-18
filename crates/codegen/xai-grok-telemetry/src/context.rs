@@ -3,10 +3,14 @@ pub struct GitContext {
 }
 
 pub fn collect_git_context(cwd: &str) -> GitContext {
-    use git2::Repository;
-    use std::path::Path;
-
-    GitContext {
-        is_git_repo: Repository::discover(Path::new(cwd)).is_ok(),
+    let mut cur = Some(std::path::Path::new(cwd));
+    let mut is_git_repo = false;
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            is_git_repo = true;
+            break;
+        }
+        cur = dir.parent();
     }
+    GitContext { is_git_repo }
 }

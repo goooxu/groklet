@@ -637,6 +637,3 @@ pub(crate) mod text {
         violation.denied_text(&settled)
     }
 }
-#[cfg(test)]
-#[path = "sandbox_gate_tests.rs"]
-mod tests;

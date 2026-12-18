@@ -23,7 +23,3 @@ pub(in crate::app::dispatch) fn set_dashboard_preview(
         rollback_value: SettingValue::Bool(previous),
     }]
 }
-
-#[cfg(test)]
-#[path = "dashboard_tests.rs"]
-mod tests;

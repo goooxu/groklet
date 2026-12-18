@@ -339,7 +339,10 @@ fn local_git_config_entry_is_exec(name: &str, value: &str) -> bool {
         return false;
     }
     if name == "core.fsmonitor" {
-        return git2::Config::parse_bool(value).is_err();
+        return !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "true" | "yes" | "on" | "1" | "false" | "no" | "off" | "0"
+        );
     }
     if name == "diff.external" {
         return true;

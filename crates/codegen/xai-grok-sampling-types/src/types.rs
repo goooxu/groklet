@@ -1102,12 +1102,12 @@ pub fn context_window_meta_value(window: NonZeroU64) -> Value {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiBackend {
-    /// Use the Chat Completions API (/v1/chat/completions)
-    #[default]
+    /// Legacy Chat Completions API (disabled; Responses API only)
     ChatCompletions,
-    /// Use the Responses API (/v1/responses)
+    /// OpenAI Responses API (/v1/responses) — sole active backend
+    #[default]
     Responses,
-    /// Use the Anthropic Messages API (/v1/messages)
+    /// Anthropic Messages API (disabled; Responses API only)
     Messages,
 }
 

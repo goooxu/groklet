@@ -82,16 +82,10 @@ mod turn_completion;
 pub(crate) mod workspace_layout;
 pub(crate) mod workspace_membership;
 pub(crate) mod workspace_sync;
-#[cfg(test)]
-pub(crate) mod workspace_test_fixtures;
 mod xt_filter;
 pub(crate) use crate::terminal::{kitty_flags_pushed, kitty_releases_reported};
 use anyhow::Context as _;
-pub use cli::{
-    AgentArgs, AgentCmd, Command, HeadlessArgs, LeaderArgs, LeaderMgmtArgs, LeaderMgmtCommand,
-    LeaderTargetArgs, OutputFormat, PagerArgs, ServeArgs, WrapArgs,
-};
-pub use cli::{WorkspaceMgmtArgs, WorkspaceMgmtCommand, WorkspaceStartArgs};
+pub use cli::{AgentArgs, AgentCmd, Command, HeadlessArgs, OutputFormat, PagerArgs};
 use crossterm::cursor::{self, SetCursorStyle};
 use crossterm::event;
 use crossterm::execute;
@@ -392,7 +386,7 @@ pub(crate) enum ScreenMode {
     Minimal,
 }
 impl ScreenMode {
-    const INITIAL_U8: u8 = 1;
+    const INITIAL_U8: u8 = 2;
     pub(crate) fn to_u8(self) -> u8 {
         match self {
             Self::Fullscreen => 0,
@@ -497,42 +491,16 @@ fn seed_remote_ui_caches(remote_settings: Option<&xai_grok_shell::util::config::
 /// `policy_disable_reason` is `Some("config"|"remote")` only when leader mode is *definitively* off by policy.
 /// Never reclaim a leader on an unknown signal.
 pub fn resolve_leader_mode<'p>(
-    leader_flag: bool,
-    no_leader_flag: bool,
-    raw_config: &toml::Value,
+    _leader_flag: bool,
+    _no_leader_flag: bool,
+    _raw_config: &toml::Value,
     _remote_settings: Option<&xai_grok_shell::util::config::RemoteSettings>,
-    eligible: bool,
-    requested_confinement: Option<&'p str>,
+    _eligible: bool,
+    _requested_confinement: Option<&'p str>,
 ) -> LeaderMode<'p> {
-    let (use_leader, policy_disable_reason) = 'policy: {
-        if no_leader_flag {
-            break 'policy (false, None);
-        }
-        if leader_flag {
-            break 'policy (true, None);
-        }
-        if !eligible {
-            break 'policy (false, None);
-        }
-        if let Some(v) = config::use_leader_from_toml_opt(raw_config) {
-            break 'policy (v, (!v).then_some("config"));
-        }
-        #[cfg(feature = "release-dist")]
-        if let Some(remote_val) = _remote_settings.and_then(|s| s.leader_mode) {
-            break 'policy (remote_val, (!remote_val).then_some("remote"));
-        }
-        (false, None)
-    };
-    if let Some(profile) = requested_confinement {
-        return LeaderMode {
-            use_leader: false,
-            policy_disable_reason,
-            disabled_by_confinement: use_leader.then_some(profile),
-        };
-    }
     LeaderMode {
-        use_leader,
-        policy_disable_reason,
+        use_leader: false,
+        policy_disable_reason: Some("lightweight"),
         disabled_by_confinement: None,
     }
 }
@@ -549,22 +517,15 @@ pub struct LeaderMode<'p> {
 ///
 /// See [`resolve_leader_mode`] for the precedence chain and the `policy_disable_reason` contract.
 pub fn resolve_use_leader(
-    leader_flag: bool,
-    no_leader_flag: bool,
-    raw_config: &toml::Value,
-    remote_settings: Option<&xai_grok_shell::util::config::RemoteSettings>,
-    eligible: bool,
-    requested_confinement: Option<&str>,
+    _leader_flag: bool,
+    _no_leader_flag: bool,
+    _raw_config: &toml::Value,
+    _remote_settings: Option<&xai_grok_shell::util::config::RemoteSettings>,
+    _eligible: bool,
+    _requested_confinement: Option<&str>,
 ) -> (bool, Option<&'static str>) {
-    let resolved = resolve_leader_mode(
-        leader_flag,
-        no_leader_flag,
-        raw_config,
-        remote_settings,
-        eligible,
-        requested_confinement,
-    );
-    (resolved.use_leader, resolved.policy_disable_reason)
+    // Multi-client leader daemon is disabled in this lightweight standalone build.
+    (false, Some("lightweight"))
 }
 /// How long the sandbox note stays uncovered before a fullscreen TUI opens over it.
 /// Paid only when the note was printed and the screen is about to hide it.
@@ -592,20 +553,6 @@ fn print_leader_disabled_by_sandbox(profile: &str, w: &mut impl Write) {
 /// Startup proceeds without remote settings (`leader_mode`, announcements)
 /// after this; the fetch keeps running and the agent boot consumes it.
 pub const EARLY_PREFETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// First non-blank value of CLI, then env, then config.
-/// `None` means nothing was set; `acp::initialize` canonicalizes and applies the default.
-fn resolve_hunk_tracker_mode(
-    cli: Option<&str>,
-    env: Option<&str>,
-    config: Option<&str>,
-) -> Option<String> {
-    [cli, env, config]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .map(str::to_owned)
-}
 /// A failed connect attempt, classified for telemetry at the point of failure rather than by parsing the error message.
 struct ConnectFailure {
     outcome: crate::acp::StartupOutcome,
@@ -913,16 +860,6 @@ pub async fn run(
         } => original_cwd.clone(),
         _ => None,
     };
-    let env_hunk_tracker_mode = std::env::var("GROK_HUNK_TRACKER").ok();
-    let config_hunk_tracker_mode = raw_config
-        .get("ui")
-        .and_then(|ui| ui.get("hunk_tracker_mode"))
-        .and_then(|v| v.as_str());
-    let hunk_tracker_mode = resolve_hunk_tracker_mode(
-        args.hunk_tracker_mode.as_deref(),
-        env_hunk_tracker_mode.as_deref(),
-        config_hunk_tracker_mode,
-    );
     let remote_permission_mode = remote_settings
         .as_ref()
         .and_then(|s| s.permission_mode.as_deref());
@@ -946,7 +883,6 @@ pub async fn run(
         laziness_debug_log: None,
         storage_mode: args.storage_mode.clone(),
         client_identifier: args.client_identifier.clone(),
-        hunk_tracker_mode,
         terminal: args.terminal,
         fs_read: args.fs_read,
         fs_write: args.fs_write,
@@ -1519,7 +1455,7 @@ fn init_terminal(
             std::time::Duration::from_millis(0),
         ));
         set_terminal_title("");
-        if want_minimal && clear_main_screen {
+        if clear_main_screen {
             xai_grok_shell::util::with_locked_stderr(|stderr| {
                 execute!(
                     stderr,
@@ -1529,19 +1465,10 @@ fn init_terminal(
                 )
             })?;
         }
-        if mode.is_fullscreen() {
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
-                execute!(stderr, EnterAlternateScreen)
-            })?;
-        }
         #[cfg(windows)]
-        if want_minimal {
-            win_native_selection::enable_native_selection();
-        }
+        win_native_selection::enable_native_selection();
         xai_grok_shell::util::with_locked_stderr(|stderr| {
-            if !want_minimal {
-                execute!(stderr, event::EnableMouseCapture)?;
-            } else if crate::terminal::terminal_context().mouse_reporting_leaks_as_raw_text() {
+            if crate::terminal::terminal_context().mouse_reporting_leaks_as_raw_text() {
                 let _ = stderr.write_all(xai_crash_handler::terminal::MOUSE_TRACKING_RESET);
             }
             execute!(
@@ -1567,10 +1494,10 @@ fn init_terminal(
             CURSOR_STYLE_FORCED.store(policy != CursorStylePolicy::Inherit, Ordering::Release);
             io::Result::Ok(())
         })?;
-        MOUSE_CAPTURE_ENABLED.store(!want_minimal, Ordering::Release);
-        set_current_screen_mode(mode);
+        MOUSE_CAPTURE_ENABLED.store(false, Ordering::Release);
+        set_current_screen_mode(ScreenMode::Minimal);
         set_panic_hook();
-        signal_handler::install(mode);
+        signal_handler::install(ScreenMode::Minimal);
         let drain_timeout = if crate::terminal::terminal_context().vte_version.is_some() {
             std::time::Duration::from_millis(20)
         } else {
@@ -1614,82 +1541,33 @@ fn init_terminal(
             std::time::Duration::from_millis(20),
         ));
         event_loop::normalize_startup_submissions(&mut startup_typeahead);
-        if mode.is_fullscreen() {
-            let backend = CrosstermBackend::new(
-                TermWriter::new(frame_tx, writer_sync).map_err(io::Error::other)?,
-            );
-            Ok((
-                xai_ratatui_inline::Terminal::new(backend)?,
-                ScreenMode::Fullscreen,
-            ))
-        } else {
-            let (cols, rows) = crossterm::terminal::size()?;
-            let viewport_rows = if want_minimal {
-                minimal_live_rows.clamp(3, rows.saturating_sub(1).max(3))
-            } else {
-                rows
-            };
-            let probe_backend = CrosstermBackend::new(
-                TermWriter::new(frame_tx.clone(), writer_sync.clone()).map_err(io::Error::other)?,
-            );
-            if let Ok(term) = xai_ratatui_inline::Terminal::with_options(
-                probe_backend,
-                ratatui::TerminalOptions {
-                    viewport: ratatui::Viewport::Inline(viewport_rows),
-                },
-            ) {
-                return Ok((
-                    term,
-                    if want_minimal {
-                        ScreenMode::Minimal
-                    } else {
-                        ScreenMode::Inline
-                    },
-                ));
-            }
-            if want_minimal {
-                tracing::warn!(
-                    "minimal: inline viewport probe failed; downgrading to full-height inline"
-                );
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
-                    execute!(stderr, event::EnableMouseCapture)
-                })?;
-                MOUSE_CAPTURE_ENABLED.store(true, Ordering::Release);
-                let retry_backend = CrosstermBackend::new(
-                    TermWriter::new(frame_tx.clone(), writer_sync.clone())
-                        .map_err(io::Error::other)?,
-                );
-                if let Ok(term) = xai_ratatui_inline::Terminal::with_options(
-                    retry_backend,
-                    ratatui::TerminalOptions {
-                        viewport: ratatui::Viewport::Inline(rows),
-                    },
-                ) {
-                    return Ok((term, ScreenMode::Inline));
-                }
-            } else {
-                tracing::error!("inline viewport probe failed, using Viewport::Fixed");
-            }
-            xai_grok_shell::util::with_locked_stderr(|stderr| {
-                execute!(
-                    stderr,
-                    crossterm::terminal::ScrollUp(rows),
-                    cursor::MoveTo(0, 0),
-                )
-            })?;
-            let backend = CrosstermBackend::new(
-                TermWriter::new(frame_tx, writer_sync).map_err(io::Error::other)?,
-            );
-            let term = xai_ratatui_inline::Terminal::with_options(
-                backend,
-                ratatui::TerminalOptions {
-                    viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(
-                        0, 0, cols, rows,
-                    )),
-                },
-            )?;
-            Ok((term, ScreenMode::Inline))
+        let _ = want_minimal;
+        let (cols, rows) = crossterm::terminal::size()?;
+        let viewport_rows = minimal_live_rows.clamp(3, rows.saturating_sub(1).max(3));
+        let probe_backend = CrosstermBackend::new(
+            TermWriter::new(frame_tx.clone(), writer_sync.clone()).map_err(io::Error::other)?,
+        );
+        if let Ok(term) = xai_ratatui_inline::Terminal::with_options(
+            probe_backend,
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Inline(viewport_rows),
+            },
+        ) {
+            return Ok((term, ScreenMode::Minimal));
         }
+        tracing::warn!("minimal: inline viewport probe failed; falling back to Viewport::Fixed");
+        let backend = CrosstermBackend::new(
+            TermWriter::new(frame_tx, writer_sync).map_err(io::Error::other)?,
+        );
+        let term = xai_ratatui_inline::Terminal::with_options(
+            backend,
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(
+                    0, 0, cols, viewport_rows,
+                )),
+            },
+        )?;
+        Ok((term, ScreenMode::Minimal))
     })()
     .inspect_err(|_| {
         emit_terminal_teardown_sequences(mode, None);

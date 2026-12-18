@@ -1212,12 +1212,10 @@ pub struct AgentView {
     /// Single-slot ephemeral tip shown in the banner rect above the prompt.
     /// Unlike `toast`, survives typing; cleared by TTL, any prompt-box submit (prompt/interject/bash/feedback/remember), or explicit clear.
     /// Show via `show_ephemeral_tip` (renderability-gated), never `.show()`.
-    pub(crate) ephemeral_tip: crate::tips::EphemeralTipState,
     /// Prompt text snapshot taken when the word-select tip was shown. Any divergence (typed, pasted, dropped: every edit path, no per-helper hooks) means the user moved past the double-click moment: the Ctrl+Y intercept refuses and the tick path retires the tip, so the long TTL can never shadow yank mid-edit. `None` while the tip is not showing.
     pub(crate) word_select_tip_prompt_snapshot: Option<String>,
     /// When the last fold/nav double-click landed on assistant text (a word-select probe). A second probe within the repeat window is the repeated-selection-attempt signal that fires the word-select tip; lone double-clicks (habitual folders) never tip.
     pub(crate) last_word_select_probe: Option<Instant>,
-    pub(crate) export_copy_detector: crate::tips::export_copy::ExportCopyDetector,
     /// Persistent status line (e.g. mouse reporting off). Survives transient
     /// toasts, keypress dismissal, and subagent open/close when propagated
     /// via [`Self::set_sticky_toast_recursive`].

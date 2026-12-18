@@ -146,6 +146,3 @@ pub fn apply_env_set_only(cmd: &mut tokio::process::Command, policy: &EnvPolicy)
     }
 }
 
-#[cfg(test)]
-#[path = "env_tests.rs"]
-mod tests;

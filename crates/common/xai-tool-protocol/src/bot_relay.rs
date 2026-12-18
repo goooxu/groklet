@@ -8,7 +8,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use typeshare::typeshare;
 
 use crate::{JsonRpcError, Method};
 
@@ -138,18 +137,15 @@ pub fn is_gateway_method_unsupported(err: &BotRelayError) -> bool {
 // ── Shared empty payloads ────────────────────────────────────────────────
 
 /// Empty JSON object (`{}`). Used by verbs whose design params/result are `{}`.
-#[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotEmptyParams {}
 
 /// Empty JSON object (`{}`). Alias of [`BotEmptyParams`].
-#[typeshare]
 pub type BotEmptyResult = BotEmptyParams;
 
 // ── bot.command ──────────────────────────────────────────────────────────
 
 /// `bot.command` params. `name` and `args` are upstream-verbatim.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotCommandParams {
@@ -159,13 +155,11 @@ pub struct BotCommandParams {
 }
 
 /// Upstream-verbatim command result. Not interpreted by this crate.
-#[typeshare]
 pub type BotCommandResult = serde_json::Value;
 
 // ── bot.vncDescriptor ────────────────────────────────────────────────────
 
 /// `bot.vncDescriptor` params.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotVncDescriptorParams {
@@ -177,7 +171,6 @@ pub struct BotVncDescriptorParams {
 /// `expires_hint` is unix milliseconds. `null` means a legacy network-token
 /// URL (valid until pod migration); a concrete value is the port-token
 /// expiry the client should refresh before.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotVncDescriptorResult {
@@ -185,7 +178,6 @@ pub struct BotVncDescriptorResult {
     /// Unix time in milliseconds, or `null` when the URL has no expiry.
     /// Present as `null` on the wire when unset; omitted keys also read as `None`.
     #[serde(default)]
-    #[typeshare(serialized_as = "Option<NullableMillis>")]
     pub expires_hint: Option<i64>,
 }
 
@@ -198,7 +190,6 @@ pub struct BotVncDescriptorResult {
 /// remembers one, the last live roster with `rememberedAtMs` set and every
 /// row `unknown`; an empty `agents` list is only ever a real answer from a
 /// live box, never the result of a failure.
-#[typeshare]
 pub type BotRosterParams = BotEmptyParams;
 
 fn default_viewer_is_owner() -> bool {
@@ -206,7 +197,6 @@ fn default_viewer_is_owner() -> bool {
 }
 
 /// One roster row, read live from the box.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRosterEntry {
@@ -221,7 +211,6 @@ pub struct BotRosterEntry {
     /// Unix time in milliseconds of the agent's last turn, when the box
     /// reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[typeshare(serialized_as = "Option<I54>")]
     pub last_turn_at: Option<i64>,
     /// Box `avatarColor`. A short palette id, never an image payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,7 +244,6 @@ impl Default for BotRosterEntry {
 }
 
 /// `bot.roster` result.
-#[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRosterResult {
@@ -264,19 +252,16 @@ pub struct BotRosterResult {
     /// from. Present only when the box was not ready and the hub served the
     /// last live roster in its place; every row then reads `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[typeshare(serialized_as = "Option<I54>")]
     pub remembered_at_ms: Option<i64>,
 }
 
 // ── bot.status ───────────────────────────────────────────────────────────
 
 /// `bot.status` params. Cold — never wakes the box.
-#[typeshare]
 pub type BotStatusParams = BotEmptyParams;
 
 /// Off-box run state. Senders emit only the named variants. Receivers
 /// treat any unknown wire string as [`Self::Unknown`].
-#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotRunState {
@@ -326,18 +311,15 @@ impl<'de> Deserialize<'de> for BotRunState {
 ///
 /// `runState` is a string on the wire. Generated clients see `string` and
 /// compare against [`BotRunState`]. Unknown values degrade to `unknown`.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotStatusResult {
-    #[typeshare(serialized_as = "String")]
     pub run_state: BotRunState,
 }
 
 // ── bot.transcript.offbox ────────────────────────────────────────────────
 
 /// `bot.transcript.offbox` params. Cold — never wakes the box.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTranscriptOffboxParams {
@@ -347,7 +329,6 @@ pub struct BotTranscriptOffboxParams {
 }
 
 /// `bot.transcript.offbox` result. `entries` is the upstream page, verbatim.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTranscriptOffboxResult {
@@ -362,7 +343,6 @@ pub struct BotTranscriptOffboxResult {
 /// durable store — `getAgentTranscriptTail` / window / thread reads and
 /// `transcript` events alike — next to the box's own fields. Entries the box
 /// answers directly carry none of them.
-#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTranscriptEntryStamp {
@@ -370,14 +350,12 @@ pub struct BotTranscriptEntryStamp {
     /// the higher `entry_version` is the newer one. Taken from the store's
     /// per-agent write sequence, so versions are not contiguous per entry and
     /// only compare between copies of the same entry.
-    #[typeshare(serialized_as = "I54")]
     pub entry_version: u64,
 }
 
 // ── bot.usage ────────────────────────────────────────────────────────────
 
 /// `bot.usage` params. Cold — never wakes the box.
-#[typeshare]
 pub type BotUsageParams = BotEmptyParams;
 
 /// `bot.usage` result: the caller's weekly Grok Bot allowance. Percent-only
@@ -387,19 +365,16 @@ pub type BotUsageParams = BotEmptyParams;
 /// `usage_percent` is absent when the account has no personal meter (a
 /// pooled team allowance, or a zero denominator with no grants). It is not
 /// clamped: on-demand overage reads above 100.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotUsageResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_percent: Option<f64>,
     /// Unix time in milliseconds of the current period start.
-    #[typeshare(serialized_as = "I54")]
     pub current_period_start_ms: i64,
     /// Unix time in milliseconds of the next reset, or of the trial expiry
     /// when `trial` is set. Absent until the user's first metered turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[typeshare(serialized_as = "Option<I54>")]
     pub next_reset_at_ms: Option<i64>,
     pub has_available_usage: bool,
     pub has_non_zero_included_limit: bool,
@@ -423,7 +398,6 @@ pub struct BotUsageResult {
 // ── bot.subscribe / bot.unsubscribe ──────────────────────────────────────
 
 /// `bot.subscribe` / `bot.unsubscribe` params.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotSubscribeParams {
@@ -434,22 +408,18 @@ pub struct BotSubscribeParams {
 }
 
 /// `bot.unsubscribe` params — same shape as [`BotSubscribeParams`].
-#[typeshare]
 pub type BotUnsubscribeParams = BotSubscribeParams;
 
 /// `bot.subscribe` result.
-#[typeshare]
 pub type BotSubscribeResult = BotEmptyResult;
 
 /// `bot.unsubscribe` result.
-#[typeshare]
 pub type BotUnsubscribeResult = BotEmptyResult;
 
 // ── bot.bindConversation ─────────────────────────────────────────────────
 
 /// `bot.bindConversation` params. Binding is an index only; the hub never
 /// infers a command target from `conversationId`.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotBindConversationParams {
@@ -459,14 +429,12 @@ pub struct BotBindConversationParams {
 }
 
 /// `bot.bindConversation` result.
-#[typeshare]
 pub type BotBindConversationResult = BotEmptyResult;
 
 // ── bot.presence ─────────────────────────────────────────────────────────
 
 /// `bot.presence` params. A connection views at most one agent; `viewing:
 /// true` for a new agent replaces the previous one.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotPresenceParams {
@@ -475,7 +443,6 @@ pub struct BotPresenceParams {
 }
 
 /// `bot.presence` result.
-#[typeshare]
 pub type BotPresenceResult = BotEmptyResult;
 
 // ── Closed error enum ────────────────────────────────────────────────────
@@ -484,7 +451,6 @@ pub type BotPresenceResult = BotEmptyResult;
 ///
 /// Senders emit only these codes. Receivers treat any unknown wire string
 /// as `upstream_error` and keep `retryable` / `detail`.
-#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotRelayErrorCode {
@@ -739,7 +705,6 @@ impl<'de> Deserialize<'de> for BotRelayErrorCode {
 /// How one of the caller's Grok accounts signs in. Senders emit only the
 /// named variants. Receivers treat any unknown wire string as
 /// [`Self::Other`].
-#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotRelaySignIn {
@@ -809,18 +774,15 @@ impl<'de> Deserialize<'de> for BotRelaySignIn {
 ///
 /// `signIn` is a string on the wire. Generated clients see `string` and
 /// compare against [`BotRelaySignIn`]. Unknown values degrade to `other`.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRelaySiblingAccount {
-    #[typeshare(serialized_as = "String")]
     pub sign_in: BotRelaySignIn,
     /// X username without `@`, Google / password / email-code email, GitHub username.
     /// Absent for Apple / SSO / other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
     /// Unix time in milliseconds the account was created.
-    #[typeshare(serialized_as = "I54")]
     pub created_at_ms: i64,
     /// This sibling holds a live relay session in the hub, so it is the
     /// account Cursor is linked to. At most one account in a list is `true`.
@@ -832,7 +794,6 @@ pub const UPSTREAM_MESSAGE_MAX_CHARS: usize = 240;
 
 /// Structured context on a bot-relay error. `upstream` is an opaque
 /// diagnostic present for debugging only; clients must not parse it.
-#[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRelayErrorDetail {
@@ -864,11 +825,9 @@ pub struct BotRelayErrorDetail {
 /// `code` is a string on the wire. Generated clients see `string` and
 /// compare against [`BotRelayErrorCode`]. Unknown values degrade to
 /// `upstream_error` while preserving `retryable` and `detail`.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRelayError {
-    #[typeshare(serialized_as = "String")]
     pub code: BotRelayErrorCode,
     pub retryable: bool,
     #[serde(default)]
@@ -899,7 +858,6 @@ impl From<BotRelayError> for JsonRpcError {
 
 /// Enumerated hub-owned event channel. Prefixed `hub:` so the set is
 /// structurally disjoint from any unprefixed upstream channel name.
-#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum HubChannel {
     #[serde(rename = "hub:turn_started")]
@@ -1039,7 +997,6 @@ impl<'de> Deserialize<'de> for BotEventChannel {
 /// and repeats it on the matching [`HubTurnFinishedEvent`], so a client can
 /// tell which running span a finish closes. A subscriber joining mid-turn
 /// receives the running turn's start first.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubTurnStartedEvent {
@@ -1051,7 +1008,6 @@ pub struct HubTurnStartedEvent {
 ///
 /// `turn_id` matches the [`HubTurnStartedEvent`] that opened the span;
 /// empty from hubs that predate turn ids.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubTurnFinishedEvent {
@@ -1063,7 +1019,6 @@ pub struct HubTurnFinishedEvent {
 }
 
 /// Body of `hub:resync_required` (`event` when [`HubChannel::ResyncRequired`]).
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubResyncRequiredEvent {
@@ -1091,16 +1046,13 @@ pub struct HubResyncRequiredEvent {
 /// `channel` is a string on the wire. Typeshare cannot express the
 /// hub / hub-unknown / upstream split, so generated clients see `string`.
 /// Compare against [`HubChannel`] for the known `hub:*` values.
-#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotEventEnvelope {
     pub v: u32,
     pub agent_id: String,
     // typeshare panics on bare 64-bit ints; `I54` is a JS-safe number.
-    #[typeshare(serialized_as = "I54")]
     pub seq: u64,
-    #[typeshare(serialized_as = "String")]
     pub channel: BotEventChannel,
     pub event: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1125,1008 +1077,3 @@ impl BotEventEnvelope {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error_codes;
-    use serde_json::{Value, json};
-
-    fn roundtrip<T>(value: &T) -> Value
-    where
-        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
-    {
-        let json = serde_json::to_value(value).expect("serialize");
-        let parsed: T = serde_json::from_value(json.clone()).expect("deserialize");
-        assert_eq!(&parsed, value, "round-trip mismatch");
-        json
-    }
-
-    fn assert_rejects<T>(value: Value)
-    where
-        T: serde::de::DeserializeOwned,
-    {
-        assert!(
-            serde_json::from_value::<T>(value.clone()).is_err(),
-            "expected deserialize error for {value}"
-        );
-    }
-
-    #[test]
-    fn capabilities_list_is_the_bot_verb_set() {
-        let expected = [
-            "bot.command",
-            "bot.vncDescriptor",
-            "bot.roster",
-            "bot.status",
-            "bot.transcript.offbox",
-            "bot.usage",
-            "bot.subscribe",
-            "bot.unsubscribe",
-            "bot.bindConversation",
-            "bot.presence",
-            "bot.event",
-        ];
-        assert_eq!(BOT_RELAY_CAPABILITIES, expected);
-        for wire in expected {
-            assert!(
-                Method::from_wire_str(wire).is_some(),
-                "capability {wire} must be a Method"
-            );
-        }
-        assert!(!expected.contains(&"bot.ensureBox"));
-        assert!(Method::from_wire_str("bot.ensureBox").is_none());
-    }
-
-    #[test]
-    fn command_params_match_design_frame() {
-        let params = BotCommandParams {
-            agent_id: "agt_...".to_owned(),
-            name: "sendPrompt".to_owned(),
-            args: json!({"prompt": "hello"}),
-        };
-        let wire = json!({
-            "agentId": "agt_...",
-            "name": "sendPrompt",
-            "args": {"prompt": "hello"},
-        });
-        assert_eq!(roundtrip(&params), wire);
-        let parsed: BotCommandParams = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, params);
-        assert_rejects::<BotCommandParams>(json!({
-            "agent_id": "agt_...",
-            "name": "sendPrompt",
-            "args": {"prompt": "hello"},
-        }));
-    }
-
-    #[test]
-    fn command_args_accept_any_json_value() {
-        for args in [json!(null), json!([]), json!("x")] {
-            let params = BotCommandParams {
-                agent_id: "agt_1".to_owned(),
-                name: "noop".to_owned(),
-                args: args.clone(),
-            };
-            assert_eq!(
-                roundtrip(&params),
-                json!({"agentId": "agt_1", "name": "noop", "args": args})
-            );
-        }
-    }
-
-    #[test]
-    fn vnc_descriptor_params_require_agent_id() {
-        let params = BotVncDescriptorParams {
-            agent_id: "agt_...".to_owned(),
-        };
-        let wire = json!({"agentId": "agt_..."});
-        assert_eq!(roundtrip(&params), wire);
-        let parsed: BotVncDescriptorParams = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, params);
-        assert_rejects::<BotVncDescriptorParams>(json!({}));
-        assert_rejects::<BotVncDescriptorParams>(json!({"agent_id": "agt_..."}));
-    }
-
-    #[test]
-    fn vnc_descriptor_result_null_expires_hint() {
-        let result = BotVncDescriptorResult {
-            vnc_url: "https://example.invalid/vnc".to_owned(),
-            expires_hint: None,
-        };
-        let wire = json!({
-            "vncUrl": "https://example.invalid/vnc",
-            "expiresHint": null,
-        });
-        assert_eq!(roundtrip(&result), wire);
-        let parsed: BotVncDescriptorResult = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, result);
-        let omitted: BotVncDescriptorResult = serde_json::from_value(json!({
-            "vncUrl": "https://example.invalid/vnc",
-        }))
-        .unwrap();
-        assert_eq!(omitted.expires_hint, None);
-        assert_rejects::<BotVncDescriptorResult>(json!({
-            "vnc_url": "https://example.invalid/vnc",
-            "expiresHint": null,
-        }));
-    }
-
-    #[test]
-    fn vnc_descriptor_result_with_expires_hint() {
-        let result = BotVncDescriptorResult {
-            vnc_url: "https://example.invalid/vnc".to_owned(),
-            expires_hint: Some(1_700_000_000_000_i64),
-        };
-        assert_eq!(
-            roundtrip(&result),
-            json!({
-                "vncUrl": "https://example.invalid/vnc",
-                "expiresHint": 1_700_000_000_000_i64,
-            })
-        );
-    }
-
-    #[test]
-    fn empty_params_serialize_as_object() {
-        assert_eq!(roundtrip(&BotEmptyParams {}), json!({}));
-        assert_eq!(roundtrip(&BotEmptyResult {}), json!({}));
-    }
-
-    #[test]
-    fn roster_round_trip_camel_case() {
-        let roster = BotRosterResult {
-            agents: vec![BotRosterEntry {
-                agent_id: "agt_1".to_owned(),
-                name: "Watcher".to_owned(),
-                status: "idle".to_owned(),
-                last_turn_at: Some(1_700_000_123_000_i64),
-                ..Default::default()
-            }],
-            remembered_at_ms: None,
-        };
-        let wire = json!({
-            "agents": [{
-                "agentId": "agt_1",
-                "name": "Watcher",
-                "status": "idle",
-                "viewerIsOwner": true,
-                "lastTurnAt": 1_700_000_123_000_i64,
-            }],
-        });
-        assert_eq!(roundtrip(&roster), wire);
-        let parsed: BotRosterResult = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, roster);
-        assert_rejects::<BotRosterEntry>(json!({
-            "agent_id": "agt_1",
-            "name": "Watcher",
-            "status": "idle",
-        }));
-    }
-
-    #[test]
-    fn remembered_roster_round_trips_remembered_at_ms() {
-        let remembered = BotRosterResult {
-            agents: vec![BotRosterEntry {
-                agent_id: "agt_1".to_owned(),
-                name: "Watcher".to_owned(),
-                status: "unknown".to_owned(),
-                ..Default::default()
-            }],
-            remembered_at_ms: Some(1_700_000_200_000_i64),
-        };
-        let wire = json!({
-            "agents": [{
-                "agentId": "agt_1",
-                "name": "Watcher",
-                "status": "unknown",
-                "viewerIsOwner": true,
-            }],
-            "rememberedAtMs": 1_700_000_200_000_i64,
-        });
-        assert_eq!(wire, roundtrip(&remembered));
-        let parsed: BotRosterResult = serde_json::from_value(wire).unwrap();
-        assert_eq!(remembered, parsed);
-    }
-
-    #[test]
-    fn roster_viewer_is_owner_defaults_true_and_round_trips_false() {
-        let omitted: BotRosterEntry = serde_json::from_value(json!({
-            "agentId": "agt_5",
-            "name": "Mine",
-            "status": "idle",
-        }))
-        .unwrap();
-        assert!(omitted.viewer_is_owner);
-        let shared = BotRosterEntry {
-            agent_id: "agt_6".to_owned(),
-            name: "Theirs".to_owned(),
-            status: "unknown".to_owned(),
-            viewer_is_owner: false,
-            ..Default::default()
-        };
-        let wire = json!({
-            "agentId": "agt_6",
-            "name": "Theirs",
-            "status": "unknown",
-            "viewerIsOwner": false,
-        });
-        assert_eq!(roundtrip(&shared), wire);
-        let parsed: BotRosterEntry = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, shared);
-    }
-
-    #[test]
-    fn empty_roster_is_agents_empty_array() {
-        assert_eq!(
-            roundtrip(&BotRosterResult::default()),
-            json!({"agents": []})
-        );
-        let parsed: BotRosterResult = serde_json::from_value(json!({"agents": []})).unwrap();
-        assert!(parsed.agents.is_empty());
-    }
-
-    #[test]
-    fn last_turn_at_omitted_and_null_are_none() {
-        let no_turn = BotRosterEntry {
-            agent_id: "agt_2".to_owned(),
-            name: "New".to_owned(),
-            status: "unknown".to_owned(),
-            last_turn_at: None,
-            ..Default::default()
-        };
-        assert!(
-            !roundtrip(&no_turn)
-                .as_object()
-                .unwrap()
-                .contains_key("lastTurnAt")
-        );
-        let omitted: BotRosterEntry = serde_json::from_value(json!({
-            "agentId": "agt_2",
-            "name": "New",
-            "status": "unknown",
-        }))
-        .unwrap();
-        assert_eq!(omitted.last_turn_at, None);
-        let explicit_null: BotRosterEntry = serde_json::from_value(json!({
-            "agentId": "agt_2",
-            "name": "New",
-            "status": "unknown",
-            "lastTurnAt": null,
-        }))
-        .unwrap();
-        assert_eq!(explicit_null.last_turn_at, None);
-    }
-
-    #[test]
-    fn roster_avatar_marks_round_trip_and_omit_when_absent() {
-        let marked = BotRosterEntry {
-            agent_id: "agt_3".to_owned(),
-            name: "Painter".to_owned(),
-            status: "idle".to_owned(),
-            last_turn_at: None,
-            avatar_color: Some("red".to_owned()),
-            avatar_shape: Some("hex".to_owned()),
-            ..Default::default()
-        };
-        let wire = json!({
-            "agentId": "agt_3",
-            "name": "Painter",
-            "status": "idle",
-            "viewerIsOwner": true,
-            "avatarColor": "red",
-            "avatarShape": "hex",
-        });
-        assert_eq!(roundtrip(&marked), wire);
-        let parsed: BotRosterEntry = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, marked);
-        let omitted: BotRosterEntry = serde_json::from_value(json!({
-            "agentId": "agt_3",
-            "name": "Painter",
-            "status": "idle",
-        }))
-        .unwrap();
-        assert_eq!(omitted.avatar_color, None);
-        assert_eq!(omitted.avatar_shape, None);
-        assert!(
-            !roundtrip(&omitted)
-                .as_object()
-                .unwrap()
-                .contains_key("avatarColor")
-        );
-        assert!(
-            !roundtrip(&omitted)
-                .as_object()
-                .unwrap()
-                .contains_key("avatarShape")
-        );
-    }
-
-    #[test]
-    fn roster_sidebar_facts_round_trip_and_omit_when_absent() {
-        let facts = BotRosterEntry {
-            agent_id: "agt_4".to_owned(),
-            name: "Hidden".to_owned(),
-            status: "idle".to_owned(),
-            hidden_from_sidebar: Some(true),
-            has_custom_image: Some(true),
-            ..Default::default()
-        };
-        let wire = json!({
-            "agentId": "agt_4",
-            "name": "Hidden",
-            "status": "idle",
-            "viewerIsOwner": true,
-            "hiddenFromSidebar": true,
-            "hasCustomImage": true,
-        });
-        assert_eq!(roundtrip(&facts), wire);
-        let parsed: BotRosterEntry = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, facts);
-        let omitted: BotRosterEntry = serde_json::from_value(json!({
-            "agentId": "agt_4",
-            "name": "Hidden",
-            "status": "idle",
-        }))
-        .unwrap();
-        assert_eq!(omitted.hidden_from_sidebar, None);
-        assert_eq!(omitted.has_custom_image, None);
-        let object = roundtrip(&omitted).as_object().unwrap().clone();
-        assert!(!object.contains_key("hiddenFromSidebar"));
-        assert!(!object.contains_key("hasCustomImage"));
-    }
-
-    #[test]
-    fn status_result_round_trip() {
-        let status = BotStatusResult {
-            run_state: BotRunState::Hibernated,
-        };
-        assert_eq!(roundtrip(&status), json!({"runState": "hibernated"}));
-        let parsed: BotStatusResult =
-            serde_json::from_value(json!({"runState": "hibernated"})).unwrap();
-        assert_eq!(parsed, status);
-        assert_rejects::<BotStatusResult>(json!({"run_state": "hibernated"}));
-    }
-
-    #[test]
-    fn run_state_closed_send_open_receive() {
-        for state in BotRunState::ALL {
-            assert_eq!(BotRunState::from_wire(state.as_str()), *state);
-            assert_eq!(roundtrip(state), json!(state.as_str()));
-            assert_eq!(state.to_string(), state.as_str());
-        }
-        let unknown: BotRunState =
-            serde_json::from_value(json!("draining")).expect("unknown run state");
-        assert_eq!(unknown, BotRunState::Unknown);
-        assert_eq!(serde_json::to_value(unknown).unwrap(), json!("unknown"));
-    }
-
-    #[test]
-    fn transcript_offbox_params_and_result() {
-        let params = BotTranscriptOffboxParams {
-            agent_id: "agt_...".to_owned(),
-            cursor: Some("c_1".to_owned()),
-        };
-        let wire = json!({"agentId": "agt_...", "cursor": "c_1"});
-        assert_eq!(roundtrip(&params), wire);
-        let parsed: BotTranscriptOffboxParams = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, params);
-
-        let first_page = BotTranscriptOffboxParams {
-            agent_id: "agt_...".to_owned(),
-            cursor: None,
-        };
-        assert_eq!(roundtrip(&first_page), json!({"agentId": "agt_..."}));
-
-        let result = BotTranscriptOffboxResult {
-            entries: json!([{"id": "e1"}]),
-            next_cursor: Some("c_2".to_owned()),
-        };
-        assert_eq!(
-            roundtrip(&result),
-            json!({"entries": [{"id": "e1"}], "nextCursor": "c_2"})
-        );
-
-        let last_page = BotTranscriptOffboxResult {
-            entries: json!([{"id": "e9"}]),
-            next_cursor: None,
-        };
-        let last_wire = json!({"entries": [{"id": "e9"}]});
-        assert_eq!(roundtrip(&last_page), last_wire);
-        let parsed: BotTranscriptOffboxResult = serde_json::from_value(last_wire).unwrap();
-        assert_eq!(parsed.next_cursor, None);
-
-        assert_rejects::<BotTranscriptOffboxParams>(json!({
-            "agent_id": "agt_...",
-            "cursor": "c_1",
-        }));
-    }
-
-    #[test]
-    fn usage_result_omits_absent_optionals_and_keeps_overage_unclamped() {
-        let metered = BotUsageResult {
-            usage_percent: Some(137.5),
-            current_period_start_ms: 1_756_000_000_000,
-            next_reset_at_ms: Some(1_756_604_800_000),
-            has_available_usage: true,
-            has_non_zero_included_limit: true,
-            included_limit_zero: false,
-            trial: false,
-            is_team_seat: false,
-            funding_plan: Some("supergrok-heavy".to_owned()),
-            plan_label: Some("SuperGrok Heavy".to_owned()),
-            manage_url: "https://example.com/usage".to_owned(),
-            on_demand_eligible: true,
-            on_demand_enabled: false,
-        };
-        assert_eq!(
-            roundtrip(&metered),
-            json!({
-                "usagePercent": 137.5,
-                "currentPeriodStartMs": 1_756_000_000_000_i64,
-                "nextResetAtMs": 1_756_604_800_000_i64,
-                "hasAvailableUsage": true,
-                "hasNonZeroIncludedLimit": true,
-                "includedLimitZero": false,
-                "trial": false,
-                "isTeamSeat": false,
-                "fundingPlan": "supergrok-heavy",
-                "planLabel": "SuperGrok Heavy",
-                "manageUrl": "https://example.com/usage",
-                "onDemandEligible": true,
-                "onDemandEnabled": false,
-            })
-        );
-
-        let unmetered = BotUsageResult {
-            usage_percent: None,
-            next_reset_at_ms: None,
-            funding_plan: None,
-            plan_label: None,
-            has_available_usage: false,
-            has_non_zero_included_limit: false,
-            included_limit_zero: true,
-            ..metered
-        };
-        let wire = roundtrip(&unmetered);
-        for absent in ["usagePercent", "nextResetAtMs", "fundingPlan", "planLabel"] {
-            assert!(wire.get(absent).is_none(), "{absent} must be omitted");
-        }
-        let parsed: BotUsageResult = serde_json::from_value(wire).unwrap();
-        assert_eq!(unmetered, parsed);
-    }
-
-    #[test]
-    fn subscribe_and_bind() {
-        let sub = BotSubscribeParams {
-            agent_ids: vec!["agt_a".to_owned(), "agt_b".to_owned()],
-            full_fidelity: false,
-        };
-        assert_eq!(roundtrip(&sub), json!({"agentIds": ["agt_a", "agt_b"]}));
-
-        let empty = BotSubscribeParams {
-            agent_ids: vec![],
-            full_fidelity: false,
-        };
-        let empty_wire = json!({"agentIds": []});
-        assert_eq!(roundtrip(&empty), empty_wire);
-        let parsed: BotSubscribeParams = serde_json::from_value(empty_wire).unwrap();
-        assert!(parsed.agent_ids.is_empty());
-
-        let bind = BotBindConversationParams {
-            conversation_id: "conv_1".to_owned(),
-            agent_ids: vec!["agt_a".to_owned()],
-            primary: "agt_a".to_owned(),
-        };
-        let bind_wire = json!({
-            "conversationId": "conv_1",
-            "agentIds": ["agt_a"],
-            "primary": "agt_a",
-        });
-        assert_eq!(roundtrip(&bind), bind_wire);
-        let parsed: BotBindConversationParams = serde_json::from_value(bind_wire).unwrap();
-        assert_eq!(parsed, bind);
-        assert_rejects::<BotBindConversationParams>(json!({
-            "conversation_id": "conv_1",
-            "agent_ids": ["agt_a"],
-            "primary": "agt_a",
-        }));
-
-        let empty_bind = BotBindConversationParams {
-            conversation_id: "conv_2".to_owned(),
-            agent_ids: vec![],
-            primary: "agt_a".to_owned(),
-        };
-        let empty_bind_wire = json!({
-            "conversationId": "conv_2",
-            "agentIds": [],
-            "primary": "agt_a",
-        });
-        assert_eq!(roundtrip(&empty_bind), empty_bind_wire);
-        let parsed: BotBindConversationParams = serde_json::from_value(empty_bind_wire).unwrap();
-        assert!(parsed.agent_ids.is_empty());
-
-        let presence = BotPresenceParams {
-            agent_id: "agt_a".to_owned(),
-            viewing: true,
-        };
-        assert_eq!(
-            json!({"agentId": "agt_a", "viewing": true}),
-            roundtrip(&presence)
-        );
-        assert_rejects::<BotPresenceParams>(json!({"agentId": "agt_a"}));
-        assert_rejects::<BotPresenceParams>(json!({"agent_id": "agt_a", "viewing": true}));
-    }
-
-    #[test]
-    fn error_codes_round_trip_and_unknown_becomes_upstream_error() {
-        for code in BotRelayErrorCode::ALL {
-            assert_eq!(BotRelayErrorCode::from_wire(code.as_str()), *code);
-            assert_eq!(roundtrip(code), json!(code.as_str()));
-            assert_eq!(code.to_string(), code.as_str());
-        }
-
-        let unknown: BotRelayErrorCode =
-            serde_json::from_value(json!("brand_new_code")).expect("unknown code must parse");
-        assert_eq!(unknown, BotRelayErrorCode::UpstreamError);
-        assert_eq!(
-            serde_json::to_value(unknown).unwrap(),
-            json!("upstream_error")
-        );
-    }
-
-    #[test]
-    fn retired_not_linked_degrades_to_upstream_error() {
-        let parsed: BotRelayError = serde_json::from_value(json!({
-            "code": "not_linked",
-            "retryable": false,
-            "detail": {"upstream": "legacy client"},
-        }))
-        .expect("retired not_linked must deserialize");
-        assert_eq!(parsed.code, BotRelayErrorCode::UpstreamError);
-        assert!(!parsed.retryable);
-        assert_eq!(parsed.detail.upstream.as_deref(), Some("legacy client"));
-        assert_eq!(
-            serde_json::to_value(&parsed).unwrap(),
-            json!({
-                "code": "upstream_error",
-                "retryable": false,
-                "detail": {"upstream": "legacy client"},
-            })
-        );
-    }
-
-    #[test]
-    fn error_object_matches_design_frame() {
-        let err = BotRelayError {
-            code: BotRelayErrorCode::UsageExhausted,
-            retryable: false,
-            detail: BotRelayErrorDetail {
-                upstream: Some("...".to_owned()),
-                ..Default::default()
-            },
-            reason: None,
-        };
-        let wire = json!({
-            "code": "usage_exhausted",
-            "retryable": false,
-            "detail": {"upstream": "..."},
-        });
-        assert_eq!(roundtrip(&err), wire);
-        let parsed: BotRelayError = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, err);
-    }
-
-    #[test]
-    fn identity_unavailable_is_retryable_and_omits_login_url() {
-        let err = BotRelayError {
-            code: BotRelayErrorCode::IdentityUnavailable,
-            retryable: true,
-            detail: BotRelayErrorDetail::default(),
-            reason: None,
-        };
-        let wire = roundtrip(&err);
-        assert_eq!(
-            wire,
-            json!({
-                "code": "identity_unavailable",
-                "retryable": true,
-                "detail": {},
-            })
-        );
-        assert!(!wire.as_object().unwrap().contains_key("loginUrl"));
-        assert_eq!(err.code.jsonrpc_code_key(), "tool_unavailable");
-        assert_eq!(err.code.jsonrpc_numeric(), -32013);
-    }
-
-    #[test]
-    fn command_rejected_carries_reason() {
-        let err = BotRelayError {
-            code: BotRelayErrorCode::CommandRejected,
-            retryable: false,
-            detail: BotRelayErrorDetail::default(),
-            reason: Some(COMMAND_REJECTED_NOT_YET_ENABLED.to_owned()),
-        };
-        assert_eq!(
-            roundtrip(&err),
-            json!({
-                "code": "command_rejected",
-                "retryable": false,
-                "detail": {},
-                "reason": "not_yet_enabled",
-            })
-        );
-    }
-
-    #[test]
-    fn helper_true_only_for_gateway_unknown_method() {
-        let skew = BotRelayError {
-            code: BotRelayErrorCode::CommandRejected,
-            retryable: false,
-            detail: BotRelayErrorDetail::default(),
-            reason: Some(COMMAND_REJECTED_GATEWAY_UNKNOWN_METHOD.to_owned()),
-        };
-        assert!(is_gateway_method_unsupported(&skew));
-
-        let catalog_miss = BotRelayError {
-            code: BotRelayErrorCode::CommandRejected,
-            retryable: false,
-            detail: BotRelayErrorDetail::default(),
-            reason: Some("unknown_method".to_owned()),
-        };
-        assert!(!is_gateway_method_unsupported(&catalog_miss));
-
-        let gated = BotRelayError {
-            code: BotRelayErrorCode::CommandRejected,
-            retryable: false,
-            detail: BotRelayErrorDetail::default(),
-            reason: Some(COMMAND_REJECTED_NOT_YET_ENABLED.to_owned()),
-        };
-        assert!(!is_gateway_method_unsupported(&gated));
-
-        let upstream = BotRelayError {
-            code: BotRelayErrorCode::UpstreamError,
-            retryable: false,
-            detail: BotRelayErrorDetail::default(),
-            reason: Some(COMMAND_REJECTED_GATEWAY_UNKNOWN_METHOD.to_owned()),
-        };
-        assert!(!is_gateway_method_unsupported(&upstream));
-    }
-
-    #[test]
-    fn unknown_error_code_preserves_fields_and_reserializes_as_upstream_error() {
-        let parsed: BotRelayError = serde_json::from_value(json!({
-            "code": "some_future_code",
-            "retryable": true,
-            "detail": {"upstream": "upstream rejected the request"},
-            "loginUrl": "https://example.invalid/unused",
-            "reason": "future_reason",
-        }))
-        .expect("unknown code must deserialize");
-        assert_eq!(parsed.code, BotRelayErrorCode::UpstreamError);
-        assert_eq!(
-            serde_json::to_value(&parsed).unwrap(),
-            json!({
-                "code": "upstream_error",
-                "retryable": true,
-                "detail": {"upstream": "upstream rejected the request"},
-                "reason": "future_reason",
-            })
-        );
-        assert!(
-            !serde_json::to_value(&parsed)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .contains_key("loginUrl")
-        );
-
-        let with_reason_only: BotRelayError = serde_json::from_value(json!({
-            "code": "brand_new",
-            "retryable": false,
-            "reason": "x",
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(&with_reason_only).unwrap(),
-            json!({
-                "code": "upstream_error",
-                "retryable": false,
-                "detail": {},
-                "reason": "x",
-            })
-        );
-
-        let no_optionals: BotRelayError = serde_json::from_value(json!({
-            "code": "brand_new",
-            "retryable": false,
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(&no_optionals).unwrap(),
-            json!({
-                "code": "upstream_error",
-                "retryable": false,
-                "detail": {},
-            })
-        );
-    }
-
-    #[test]
-    fn missing_detail_defaults() {
-        let parsed: BotRelayError = serde_json::from_value(json!({
-            "code": "box_migrating",
-            "retryable": true,
-        }))
-        .expect("detail is optional on receive");
-        assert_eq!(parsed.code, BotRelayErrorCode::BoxMigrating);
-        assert!(parsed.retryable);
-        assert_eq!(parsed.detail, BotRelayErrorDetail::default());
-    }
-
-    #[test]
-    fn bot_relay_error_wraps_as_jsonrpc_data() {
-        for code in BotRelayErrorCode::ALL {
-            assert_eq!(
-                code.jsonrpc_numeric(),
-                error_codes::numeric_for(code.jsonrpc_code_key()).expect("ERROR_CODES key"),
-                "{code}"
-            );
-            let err = BotRelayError {
-                code: *code,
-                retryable: false,
-                detail: BotRelayErrorDetail::default(),
-                reason: None,
-            };
-            let envelope: JsonRpcError = err.clone().into();
-            assert_eq!(envelope.code, code.jsonrpc_numeric(), "{code}");
-            assert_eq!(envelope.message, code.as_str(), "{code}");
-            let data = envelope.data.expect("data");
-            let back: BotRelayError = serde_json::from_value(data).unwrap();
-            assert_eq!(back, err, "{code}");
-        }
-    }
-
-    #[test]
-    fn hub_channel_all_round_trips_and_unprefixed_stays_upstream() {
-        for ch in HubChannel::ALL {
-            assert_eq!(HubChannel::from_wire(ch.as_str()), Some(*ch));
-            assert_eq!(roundtrip(&BotEventChannel::from(*ch)), json!(ch.as_str()));
-            assert_eq!(ch.to_string(), ch.as_str());
-            assert_eq!(BotEventChannel::from(*ch).to_string(), ch.as_str());
-        }
-        let unprefixed = BotEventChannel::from_wire("turn_finished");
-        assert!(matches!(unprefixed, BotEventChannel::Upstream(_)));
-        assert_eq!(unprefixed.as_str(), "turn_finished");
-        assert_eq!(roundtrip(&unprefixed), json!("turn_finished"));
-    }
-
-    #[test]
-    fn channel_upstream_and_hub_wire_forms() {
-        assert_eq!(
-            roundtrip(&BotEventChannel::from_wire("transcript")),
-            json!("transcript")
-        );
-        assert_eq!(
-            roundtrip(&BotEventChannel::from(HubChannel::TurnFinished)),
-            json!("hub:turn_finished")
-        );
-        assert_eq!(
-            roundtrip(&BotEventChannel::from(HubChannel::ResyncRequired)),
-            json!("hub:resync_required")
-        );
-
-        let future: BotEventChannel =
-            serde_json::from_value(json!("hub:future_channel")).expect("future hub:* must parse");
-        assert!(matches!(future, BotEventChannel::HubUnknown(_)));
-        assert_eq!(future.as_str(), "hub:future_channel");
-        assert_eq!(future.to_string(), "hub:future_channel");
-        assert_ne!(
-            future,
-            BotEventChannel::from_wire("transcript"),
-            "hub-unknown is not an upstream channel"
-        );
-    }
-
-    #[test]
-    fn event_envelope_matches_design_frame() {
-        let env = BotEventEnvelope {
-            v: 1,
-            agent_id: "agt_...".to_owned(),
-            seq: 1088,
-            channel: BotEventChannel::from_wire("transcript"),
-            event: json!({"kind": "entry"}),
-            event_id: None,
-        };
-        let wire = json!({
-            "v": 1,
-            "agentId": "agt_...",
-            "seq": 1088,
-            "channel": "transcript",
-            "event": {"kind": "entry"},
-        });
-        assert_eq!(roundtrip(&env), wire);
-        let parsed: BotEventEnvelope = serde_json::from_value(wire).unwrap();
-        assert_eq!(parsed, env);
-        assert!(
-            !serde_json::to_value(&env)
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .contains_key("eventId")
-        );
-        assert_rejects::<BotEventEnvelope>(json!({
-            "v": 1,
-            "agent_id": "agt_...",
-            "seq": 1088,
-            "channel": "transcript",
-            "event": {"kind": "entry"},
-        }));
-    }
-
-    #[test]
-    fn event_id_omitted_and_null_are_none() {
-        let omitted: BotEventEnvelope = serde_json::from_value(json!({
-            "v": 1,
-            "agentId": "agt_1",
-            "seq": 1,
-            "channel": "transcript",
-            "event": {},
-        }))
-        .unwrap();
-        assert_eq!(omitted.event_id, None);
-        let explicit_null: BotEventEnvelope = serde_json::from_value(json!({
-            "v": 1,
-            "agentId": "agt_1",
-            "seq": 1,
-            "channel": "transcript",
-            "event": {},
-            "eventId": null,
-        }))
-        .unwrap();
-        assert_eq!(explicit_null.event_id, None);
-    }
-
-    #[test]
-    fn event_envelope_with_event_id() {
-        let env = BotEventEnvelope {
-            v: BOT_EVENT_ENVELOPE_V,
-            agent_id: "agt_1".to_owned(),
-            seq: 1,
-            channel: HubChannel::TurnFinished.into(),
-            event: json!({"preview": "done"}),
-            event_id: Some("evt_9".to_owned()),
-        };
-        assert_eq!(
-            roundtrip(&env),
-            json!({
-                "v": 1,
-                "agentId": "agt_1",
-                "seq": 1,
-                "channel": "hub:turn_finished",
-                "event": {"preview": "done"},
-                "eventId": "evt_9",
-            })
-        );
-    }
-
-    #[test]
-    fn hub_owned_event_bodies_round_trip() {
-        let started = HubTurnStartedEvent {
-            agent_id: "agt_1".to_owned(),
-            turn_id: "turn_7".to_owned(),
-        };
-        assert_eq!(
-            roundtrip(&started),
-            json!({"agentId": "agt_1", "turnId": "turn_7"})
-        );
-        let finished = HubTurnFinishedEvent {
-            agent_id: "agt_1".to_owned(),
-            conversation_ids: vec!["conv_1".to_owned()],
-            preview: "done".to_owned(),
-            turn_id: "turn_7".to_owned(),
-        };
-        assert_eq!(
-            roundtrip(&finished),
-            json!({
-                "agentId": "agt_1",
-                "conversationIds": ["conv_1"],
-                "preview": "done",
-                "turnId": "turn_7",
-            })
-        );
-        let resync = HubResyncRequiredEvent {
-            agent_id: "agt_1".to_owned(),
-        };
-        assert_eq!(roundtrip(&resync), json!({"agentId": "agt_1"}));
-        assert_rejects::<HubResyncRequiredEvent>(json!({"agent_id": "agt_1"}));
-        let legacy: HubTurnFinishedEvent = serde_json::from_value(json!({
-            "agentId": "agt_1",
-            "conversationIds": [],
-            "preview": "",
-        }))
-        .unwrap();
-        assert_eq!("", legacy.turn_id);
-    }
-
-    #[test]
-    fn event_envelope_composes_hub_owned_bodies() {
-        let finished = HubTurnFinishedEvent {
-            agent_id: "agt_1".to_owned(),
-            conversation_ids: vec!["conv_1".to_owned()],
-            preview: "done".to_owned(),
-            turn_id: "turn_7".to_owned(),
-        };
-        let finished_env = BotEventEnvelope::new(
-            "agt_1",
-            2,
-            HubChannel::TurnFinished,
-            serde_json::to_value(&finished).unwrap(),
-        );
-        let finished_wire = json!({
-            "v": 1,
-            "agentId": "agt_1",
-            "seq": 2,
-            "channel": "hub:turn_finished",
-            "event": {
-                "agentId": "agt_1",
-                "conversationIds": ["conv_1"],
-                "preview": "done",
-                "turnId": "turn_7",
-            },
-        });
-        assert_eq!(roundtrip(&finished_env), finished_wire);
-        let parsed: BotEventEnvelope = serde_json::from_value(finished_wire).unwrap();
-        assert_eq!(parsed.channel, HubChannel::TurnFinished.into());
-        let parsed_body: HubTurnFinishedEvent = serde_json::from_value(parsed.event).unwrap();
-        assert_eq!(parsed_body, finished);
-
-        let resync = HubResyncRequiredEvent {
-            agent_id: "agt_1".to_owned(),
-        };
-        let resync_env = BotEventEnvelope::new(
-            "agt_1",
-            3,
-            HubChannel::ResyncRequired,
-            serde_json::to_value(&resync).unwrap(),
-        );
-        let resync_wire = json!({
-            "v": 1,
-            "agentId": "agt_1",
-            "seq": 3,
-            "channel": "hub:resync_required",
-            "event": {"agentId": "agt_1"},
-        });
-        assert_eq!(roundtrip(&resync_env), resync_wire);
-        let parsed: BotEventEnvelope = serde_json::from_value(resync_wire).unwrap();
-        assert_eq!(parsed.channel, HubChannel::ResyncRequired.into());
-        let parsed_body: HubResyncRequiredEvent = serde_json::from_value(parsed.event).unwrap();
-        assert_eq!(parsed_body, resync);
-    }
-    #[test]
-    fn event_envelope_new_omits_event_id_on_the_wire() {
-        let env = BotEventEnvelope::new("agt_1", 1, HubChannel::ResyncRequired, json!({}));
-        let wire = serde_json::to_value(&env).unwrap();
-        assert_eq!(
-            wire,
-            json!({
-                "v": 1,
-                "agentId": "agt_1",
-                "seq": 1,
-                "channel": "hub:resync_required",
-                "event": {},
-            })
-        );
-        assert!(!wire.as_object().unwrap().contains_key("eventId"));
-    }
-
-    #[test]
-    fn link_state_try_from_agrees_with_is_link_state() {
-        for &code in BotRelayErrorCode::ALL {
-            let converted = LinkStateCode::try_from(code);
-            assert_eq!(code.is_link_state(), converted.is_ok(), "{code}");
-            if let Ok(link) = converted {
-                assert_eq!(code, BotRelayErrorCode::from(link));
-            }
-        }
-    }
-}

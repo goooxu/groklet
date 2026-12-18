@@ -35,10 +35,6 @@ strip-ansi-escapes = { workspace = true }
 
 # Markdown / syntax highlighting
 xai-grok-markdown = { workspace = true }
-# Inline Mermaid rendering engine. Always compiled (no feature gate): the
-# dagre-based vendored engine renders detected ```mermaid fences out of process,
-# gated only at runtime by the `appearance.render_mermaid` setting.
-xai-grok-mermaid = { workspace = true }
 syntect = { workspace = true }
 
 # Data
@@ -54,15 +50,11 @@ toml_edit = { workspace = true, features = ["serde"] }
 # ANSI parsing (tracing pane)
 ansi-to-tui = { workspace = true }
 
-# PTY for ssh wrapper, e2e tests, and benchmarking.
-portable-pty = "0.9"
-
 # Utilities
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 shlex = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
-clap_complete = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true, features = [
     "sync",
@@ -78,11 +70,6 @@ tokio-util = { workspace = true, features = ["compat"] }
 tempfile = { workspace = true, optional = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-
-# Binary hardening: compile-time string obfuscation.
-# (cryptify / rustls / semver / tikv-jemallocator moved to the composition-root
-# binary `xai-grok-pager-bin` with `main.rs`; this lib no longer references them.)
-obfstr = { workspace = true }
 
 # Fuzzy matching (history search daemon)
 nucleo = { workspace = true }
@@ -112,7 +99,7 @@ xai-grok-dashboard-store = { workspace = true }
 # macOS/Windows it links cpal; on Linux it compiles a subprocess-recorder
 # backend instead, so cpal -> alsa-sys never reaches the static musl binary
 # (cpal is target-gated to non-Linux inside xai-grok-voice).
-xai-grok-voice = { path = "../xai-grok-voice", default-features = false, features = ["audio"] }
+xai-grok-voice = { path = "../xai-grok-voice", default-features = false }
 xai-grok-login = { workspace = true }
 xai-grok-cloud-config = { workspace = true }
 xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
@@ -131,10 +118,8 @@ gethostname = { workspace = true, optional = true }
 backon = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
-tar = { workspace = true }
 xai-grok-tools = { workspace = true }
 xai-grok-agent = { workspace = true }
-xai-grok-plugin-marketplace = { path = "../xai-grok-plugin-marketplace" }
 # Blocked-card copy: `hook_display_name` lives next to the hook-name grammar.
 xai-grok-hooks = { path = "../xai-grok-hooks" }
 xai-hooks-plugins-types = { path = "../xai-hooks-plugins-types" }
@@ -145,7 +130,6 @@ xai-grok-sandbox = { path = "../xai-grok-sandbox", default-features = false }
 base64 = { workspace = true }
 
 # Image decoding/resizing for clipboard image validation before send
-image = { workspace = true, features = ["png", "jpeg", "tiff", "gif", "webp"] }
 
 # ID generation
 uuid = { workspace = true, features = ["v4", "v7"] }
@@ -155,9 +139,6 @@ shellexpand = "3.1"
 
 # libgit2 for the startup git-info populator (no fork/exec, runs once on launch
 # in spawn_blocking; the render path never touches git directly).
-git2 = { version = "0.20", default-features = false, features = [
-    "vendored-libgit2",
-] }
 urlencoding = { workspace = true }
 
 # Parsing (web_search)
@@ -174,7 +155,6 @@ parking_lot.workspace = true
 # libc: poll/read for non-blocking terminal reads in theme/osc11.rs.
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["signal"] }
-signal-hook = { workspace = true }
 libc = { workspace = true }
 
 # core-foundation: IOKit power assertions for sleep prevention (SleepInhibitor).
@@ -202,15 +182,11 @@ pretty_assertions = { workspace = true }
 rstest = { workspace = true }
 wiremock = { workspace = true }
 # Decodes the clip-transcription request the voice tests capture off wiremock.
-prost = { workspace = true }
 insta = { workspace = true }
 criterion = { workspace = true }
 tempfile = { workspace = true }
 serial_test = { workspace = true }
 xai-grok-agent = { workspace = true }
-# In-process leader-cluster harness (mock inference server; no cycle:
-# xai-grok-test-support depends on neither the pager nor the shell).
-xai-grok-test-support = { workspace = true, features = [] }
 # Provider install for the in-process leader-cluster tests.
 xai-grok-extra-ca = { workspace = true }
 
@@ -246,13 +222,11 @@ workspace = true
 [features]
 default = [
     "jemalloc",
-    "sandbox-enforce",
     "xai-grok-shell/default",
     "xai-grok-update/default",
 ]
 default-bazel = [
     "jemalloc",
-    "sandbox-enforce",
     "test-support",
     "local-workspace",
     ]
@@ -263,7 +237,7 @@ local-workspace = ["xai-grok-shell/local-workspace"]
 # workspace-uniform `[jemalloc, sandbox-enforce]` default set resolves
 # here too and the generated `crate_features` stay valid.
 jemalloc = []
-sandbox-enforce = ["xai-grok-sandbox/enforce"]
+sandbox-enforce = []
 release-dist = []
 # Exposes test-only view-model constructors/setters (e.g. `test_agent_view`,
 # `AgentSession::set_yolo_mode_for_test`) to sibling crates' test builds — used

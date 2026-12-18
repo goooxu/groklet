@@ -681,28 +681,11 @@ impl MemoryConfig {
         let v2_enabled = memory_v2
             .enabled
             .or_else(|| remote_v2.and_then(|settings| settings.enabled));
-        // A false CLI/env value disables both implementations, as does a local
-        // `[memory] enabled = false` unless the same TOML sets `[memory_v2] enabled = true`.
-        // A remote v2 gate alone never overrides a local opt-out.
-        let force_disabled = !legacy_enabled.value
-            && matches!(
-                legacy_enabled.source,
-                crate::ConfigSource::Cli | crate::ConfigSource::Env
-            );
-        let globally_disabled = force_disabled
-            || (!legacy_enabled.value
-                && legacy_enabled.source == crate::ConfigSource::Config
-                && memory_v2.enabled != Some(true));
-        // A false v2 gate is not a global kill switch: it delegates to the
-        // independent legacy waterfall. Local `[memory_v2]` has precedence
-        // over the dedicated remote v2 settings.
-        let v2_selected = v2_enabled == Some(true);
-        let enabled = !globally_disabled && (v2_selected || legacy_enabled.value);
-        let mode = if v2_selected {
-            MemoryMode::V2
-        } else {
-            MemoryMode::Legacy
-        };
+        // Cross-session memory is stripped in this lightweight build.
+        let _ = (memory_enabled_override, legacy_enabled, v2_enabled, remote_v2);
+        let force_disabled = true;
+        let enabled = false;
+        let mode = MemoryMode::Legacy;
 
         Self {
             enabled,

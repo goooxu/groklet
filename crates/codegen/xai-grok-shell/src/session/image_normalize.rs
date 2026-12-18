@@ -8,7 +8,7 @@ use base64::Engine as _;
 use bytes::Bytes;
 use std::borrow::Cow;
 use xai_grok_tools::util::format_bytes;
-use xai_grok_tools::util::image_compress::{FilterType, ReEncodeParams, re_encode_under_limit};
+use xai_grok_tools::util::image_compress::{FilterType, ReEncodeParams};
 /// Kept low so many images fit under the inference proxy's ~50 MB request-body limit before the downstream byte budget starts evicting images.
 /// Base64 inflates raw bytes by ~4/3, so a 1.5 MB image is ~2 MB on the wire and ~25 fit under the limit.
 /// A low per-image cost means a conversation rarely reaches the eviction threshold, so the server-side KV-cache prefix is rarely rewritten.
@@ -238,46 +238,9 @@ pub(crate) fn render_compression_notice(
         notes.join("\n"),
     )
 }
-/// Why persisted-history image bytes would be rejected by the API, or `None` when sendable.
-/// Cheap: a format sniff, a structural walk, and a header dimension probe; a pixel decode only for ICO, bounded.
-/// The reason is logged when the loader strips an image; the strip is re-persisted (irreversible), so the evidence must reach logs.
-pub(crate) fn persisted_image_reject_reason(bytes: &[u8]) -> Option<String> {
-    use image::ImageFormat as F;
-    use xai_grok_tools::util::image_validate as iv;
-    let Ok(format) = image::guess_format(bytes) else {
-        return Some(format!("unrecognized format ({} bytes)", bytes.len()));
-    };
-    match format {
-        F::Ico => {
-            let Ok((w, h, _)) = iv::validate_image_bytes_unrestricted(bytes, false) else {
-                return Some("unreadable Ico header".to_owned());
-            };
-            if (w as u64) * (h as u64) > MAX_LOAD_ICO_DECODE_PIXELS {
-                return None;
-            }
-            image::load_from_memory(bytes)
-                .is_err()
-                .then(|| format!("undecodable Ico ({} bytes)", bytes.len()))
-        }
-        F::Gif | F::Bmp | F::Tiff => Some(format!("API-rejected format {format:?}")),
-        F::Jpeg | F::Png | F::WebP => {
-            if !iv::format_structurally_complete(format, bytes) {
-                return Some(format!(
-                    "structurally incomplete {format:?} ({} bytes)",
-                    bytes.len()
-                ));
-            }
-            let Ok((w, h, _)) = iv::validate_image_bytes_unrestricted(bytes, false) else {
-                return Some(format!("unreadable {format:?} header"));
-            };
-            let px = (w as u64) * (h as u64);
-            if w < MIN_VISION_SIDE_PX || h < MIN_VISION_SIDE_PX || px < MIN_VISION_TOTAL_PX {
-                return Some(format!("below dimension floor ({w}x{h})"));
-            }
-            (px > MAX_VISION_TOTAL_PX).then(|| format!("above pixel ceiling ({w}x{h})"))
-        }
-        _ => Some(format!("API-rejected format {format:?}")),
-    }
+/// Image support disabled in this lightweight text-only build.
+pub(crate) fn persisted_image_reject_reason(_bytes: &[u8]) -> Option<String> {
+    Some("image support is disabled in this lightweight text-only build".to_owned())
 }
 /// Whether a `read_file` image may be attached inline to its tool result.
 #[derive(Debug, PartialEq, Eq)]
@@ -436,49 +399,11 @@ fn compute_normalized_blocking(
             "image {orig_w}x{orig_h} exceeds {MAX_DECODE_PIXELS} px decode limit",
         )));
     }
-    let decoded =
-        image::load_from_memory(&raw_bytes).map_err(|e| NormalizeError(format!("decode: {e}")))?;
-    let (buf, new_w, new_h, mime) = match re_encode_under_limit(&decoded, params) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(
-                index,
-                bytes = original_bytes,
-                error = %e,
-                "image re-encode failed; keeping original attachment"
-            );
-            return Ok(NormalizedEntry::ReEncodingOversized {
-                bytes: Bytes::from(raw_bytes),
-                mime: Cow::Borrowed(orig_mime),
-            });
-        }
-    };
-    if !exceeded_dimensions && buf.len() >= original_bytes {
-        return Ok(NormalizedEntry::Unchanged {
-            bytes: Bytes::from(raw_bytes),
-            mime: Cow::Borrowed(orig_mime),
-        });
-    }
-    let compressed_bytes = buf.len();
-    Ok(NormalizedEntry::Compressed {
-        bytes: Bytes::from(buf),
-        mime: Cow::Borrowed(mime),
-        info: ImageCompressionInfo {
-            index,
-            original_bytes,
-            compressed_bytes,
-            original_width: orig_w,
-            original_height: orig_h,
-            compressed_width: new_w,
-            compressed_height: new_h,
-            exceeded_size,
-            exceeded_dimensions,
-        },
-    })
+    let _ = (index, original_bytes, params, orig_w, orig_h);
+    Err(NormalizeError(
+        "image support is disabled in this lightweight text-only build".to_owned(),
+    ))
 }
 fn fail(index: usize, error: String) -> Outcome {
     Outcome::Failed { index, error }
 }
-#[cfg(test)]
-#[path = "image_normalize_tests.rs"]
-mod tests;

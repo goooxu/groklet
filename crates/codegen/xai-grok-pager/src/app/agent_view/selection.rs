@@ -826,9 +826,6 @@ impl AgentView {
         self.selection_created_at = Some(Instant::now());
     }
 
-    fn export_copy_tip_showing(&self) -> bool {
-        self.ephemeral_tip.current_key() == Some(crate::tips::export_copy::EXPORT_COPY_TIP_KEY)
-    }
 
     /// Note a successful drag-copy on this view, rebasing entry_idx by this scrollback's visible start.
     fn note_own_scrollback_drag_copy(&mut self, entry_idx: usize, toast_ticks: u16) {
@@ -837,12 +834,7 @@ impl AgentView {
         }
         let visible_start = self.scrollback.visible_entry_range().start;
         let abs_key = (entry_idx as u64).saturating_add(visible_start as u64);
-        self.export_copy_detector.note_drag_copy(
-            std::time::Instant::now(),
-            abs_key,
-            self.export_copy_tip_showing(),
-            toast_ticks,
-        );
+        let _ = (abs_key, toast_ticks);
     }
 
     /// Note on the AgentView whose scrollback was copied: the fullscreen child when active_subagent is set (same view reconstruct_drag_copy / with_entry_* use).
@@ -857,15 +849,7 @@ impl AgentView {
         self.note_own_scrollback_drag_copy(entry_idx, toast_ticks);
     }
 
-    /// One frame of the Copied! debounce; true when the export-copy tip is due.
-    pub(in crate::app) fn tick_export_copy_detector(&mut self) -> bool {
-        self.export_copy_detector
-            .tick(self.export_copy_tip_showing())
-    }
-
-    pub(in crate::app) fn note_export_copy_slash_used(&mut self) {
-        self.export_copy_detector.note_slash_used();
-    }
+    pub(in crate::app) fn note_export_copy_slash_used(&mut self) {}
 
     pub(in crate::app) fn finish_text_drag(&mut self) -> bool {
         let drag = self.drag_selection;

@@ -34,11 +34,7 @@ fn strip_trailing_separator(path: &Path) -> PathBuf {
     }
 }
 
-fn remote_url(repo: &git2::Repository) -> Option<String> {
-    let origin = repo.find_remote("origin").ok()?;
-    origin.url().map(str::to_string)
-}
-
+#[allow(dead_code)]
 fn split_normalized_remote(remote: &str) -> Option<StatusLineRepo> {
     let (host, path) = remote.split_once('/')?;
     let mut segments = path.split('/').filter(|s| !s.is_empty());
@@ -221,36 +217,8 @@ impl SessionActor {
         }
     }
 
-    async fn repo_state(cwd: PathBuf) -> RepoState {
-        tokio::task::spawn_blocking(move || {
-            let Ok(repo) = git2::Repository::discover(&cwd) else {
-                return RepoState::default();
-            };
-            let common_dir = repo.commondir().to_path_buf();
-            let is_worktree = repo.path() != common_dir;
-            let branch = match repo.head_detached() {
-                Ok(false) => repo
-                    .head()
-                    .ok()
-                    .and_then(|h| h.shorthand().map(str::to_string)),
-                Ok(true) | Err(_) => None,
-            };
-            RepoState {
-                branch,
-                repo_root: repo.workdir().map(strip_trailing_separator),
-                repo: remote_url(&repo)
-                    .as_deref()
-                    .and_then(normalize_repo_url)
-                    .as_deref()
-                    .and_then(split_normalized_remote),
-                is_worktree,
-                main_root: is_worktree
-                    .then(|| common_dir.parent().map(strip_trailing_separator))
-                    .flatten(),
-            }
-        })
-        .await
-        .unwrap_or_default()
+    async fn repo_state(_cwd: PathBuf) -> RepoState {
+        RepoState::default()
     }
 
     /// Wakes [`run_status_emitter`] rather than building inline.

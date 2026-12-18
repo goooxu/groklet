@@ -1,25 +1,92 @@
-//! OpenCode-specific tool implementations.
-//!
-//! This module contains tools ported from the [sst/opencode] project
-//! (`packages/opencode/src/tool/`), which is licensed under the MIT
-//! License. Copyright (c) 2025 opencode. See `THIRD_PARTY_NOTICES.md` at
-//! the crate root for the full license text.
-//!
-//! [sst/opencode]: https://github.com/sst/opencode
-//!
-//! Most tools follow the opencode parameter
-//! naming conventions (e.g., `read`/`edit` use `filePath`, `oldString`,
-//! `newString`); `write` is the exception — its input was normalized to
-//! snake_case (`file_path`) for grok_build consistency.
+//! OpenCode toolset: keeps `write` (`OpenCodeWriteTool`, used by `grok_build`), stubs duplicate tools.
 
-pub mod bash;
-pub mod edit;
-pub mod glob;
-pub mod grep;
-pub mod read;
-pub mod skill;
-pub mod todowrite;
+#![allow(dead_code, unused_imports, unused_variables)]
+
 pub mod write;
+
+use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
+use crate::types::output::ToolOutput;
+use crate::types::tool::{ToolKind, ToolNamespace};
+use crate::types::tool_metadata::ToolMetadata;
+
+macro_rules! disabled_opencode_tool {
+    ($mod_name:ident, $struct_name:ident, $id:literal, $kind:expr) => {
+        pub mod $mod_name {
+            use super::*;
+
+            #[derive(Debug, Default)]
+            pub struct $struct_name;
+
+            impl ToolMetadata for $struct_name {
+                fn kind(&self) -> ToolKind { $kind }
+                fn tool_namespace(&self) -> ToolNamespace { ToolNamespace::OpenCode }
+                fn description_template(&self) -> &str { concat!("Disabled opencode ", $id, " tool.") }
+            }
+
+            impl xai_tool_runtime::Tool for $struct_name {
+                type Args = serde_json::Value;
+                type Output = ToolOutput;
+                fn id(&self) -> xai_tool_protocol::ToolId {
+                    xai_tool_protocol::ToolId::new($id).expect("valid")
+                }
+                fn description(&self, _ctx: &xai_tool_runtime::ListToolsContext) -> xai_tool_types::ToolDescription {
+                    xai_tool_types::ToolDescription::new($id, concat!("Disabled opencode ", $id, " tool."))
+                }
+                async fn run(&self, _ctx: xai_tool_runtime::ToolCallContext, _input: Self::Args) -> Result<Self::Output, xai_tool_runtime::ToolError> {
+                    Err(xai_tool_runtime::ToolError::custom("opencode", "OpenCode duplicate tools are disabled in this lightweight build"))
+                }
+            }
+        }
+    };
+}
+
+disabled_opencode_tool!(bash, BashTool, "bash", ToolKind::Execute);
+disabled_opencode_tool!(glob, GlobTool, "glob", ToolKind::Search);
+disabled_opencode_tool!(grep, GrepTool, "grep", ToolKind::Search);
+disabled_opencode_tool!(read, ReadTool, "read", ToolKind::Read);
+disabled_opencode_tool!(skill, SkillTool, "skill", ToolKind::Other);
+disabled_opencode_tool!(todowrite, TodoWriteTool, "todowrite", ToolKind::Other);
+
+pub mod edit {
+    use super::*;
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "camelCase")]
+    pub struct EditInput {
+        #[serde(alias = "file_path")]
+        pub file_path: String,
+        #[serde(alias = "old_string")]
+        pub old_string: String,
+        #[serde(alias = "new_string")]
+        pub new_string: String,
+        #[serde(default, alias = "replace_all")]
+        pub replace_all: bool,
+    }
+
+    #[derive(Debug, Default)]
+    pub struct EditTool;
+
+    impl ToolMetadata for EditTool {
+        fn kind(&self) -> ToolKind { ToolKind::Edit }
+        fn tool_namespace(&self) -> ToolNamespace { ToolNamespace::OpenCode }
+        fn description_template(&self) -> &str { "Disabled opencode edit tool." }
+    }
+
+    impl xai_tool_runtime::Tool for EditTool {
+        type Args = serde_json::Value;
+        type Output = ToolOutput;
+        fn id(&self) -> xai_tool_protocol::ToolId {
+            xai_tool_protocol::ToolId::new("edit").expect("valid")
+        }
+        fn description(&self, _ctx: &xai_tool_runtime::ListToolsContext) -> xai_tool_types::ToolDescription {
+            xai_tool_types::ToolDescription::new("edit", "Disabled opencode edit tool.")
+        }
+        async fn run(&self, _ctx: xai_tool_runtime::ToolCallContext, _input: Self::Args) -> Result<Self::Output, xai_tool_runtime::ToolError> {
+            Err(xai_tool_runtime::ToolError::custom("opencode", "OpenCode duplicate tools are disabled in this lightweight build"))
+        }
+    }
+}
 
 pub use bash::BashTool as OpenCodeBashTool;
 pub use edit::EditTool as OpenCodeEditTool;

@@ -102,7 +102,3 @@ impl FromIterator<(McpServerName, Arc<McpClient>)> for OwnedClients {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "owned_clients_tests.rs"]
-mod tests;

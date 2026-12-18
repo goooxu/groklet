@@ -78,15 +78,10 @@ fn resolve_appearance_chain(
     desktop.or(explicit).or(osc11).or(colorfgbg)
 }
 
-/// Desktop APIs only. `grok wrap` stamps the local OS theme before SSH; env hints may be a previous hop's snapshot.
+/// Desktop D-Bus/portal appearance probe removed (`dark-light`/`ashpd`/`zbus` eliminated).
 #[must_use]
 pub fn detect_desktop() -> Option<SystemAppearance> {
-    match dark_light::detect() {
-        Ok(dark_light::Mode::Dark) => Some(SystemAppearance::Dark),
-        Ok(dark_light::Mode::Light) => Some(SystemAppearance::Light),
-        // Mode::Unspecified or Err: no system preference detected
-        _ => None,
-    }
+    None
 }
 
 fn detect_without_mock() -> Option<SystemAppearance> {

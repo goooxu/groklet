@@ -25,16 +25,35 @@ pub(crate) fn is_pdf_magic(bytes: &[u8]) -> bool {
     bytes.get(..5) == Some(PDF_MAGIC.as_slice())
 }
 
+/// Minimal magic-byte MIME sniffer (replaces `infer` + `cfb`).
+pub fn sniff_mime_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(PDF_MAGIC) {
+        Some("application/pdf")
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        Some("application/zip")
+    } else {
+        None
+    }
+}
+
 /// Infer file metadata (MIME type, extension) from raw bytes using magic-byte inspection.
 pub fn bytes_to_metadata(file_bytes: &[u8]) -> Result<FileMetadata, xai_tool_runtime::ToolError> {
     let size = file_bytes.len();
-    let data = infer::get(file_bytes).ok_or_else(|| {
+    let mime = sniff_mime_type(file_bytes).ok_or_else(|| {
         xai_tool_runtime::ToolError::invalid_arguments("failed to infer file type from magic bytes")
     })?;
 
     Ok(FileMetadata {
         size,
-        mime_type: data.mime_type().to_string(),
+        mime_type: mime.to_string(),
     })
 }
 

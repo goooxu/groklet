@@ -30,6 +30,7 @@ pub type SharedAttributionCallback = Arc<dyn Auth401AttributionCallback>;
 
 /// Record a 401 if a callback is wired, truncating to the tail first so only
 /// the fragment is ever materialized.
+#[allow(dead_code)]
 pub(crate) fn emit_401(
     callback: Option<&SharedAttributionCallback>,
     consumer: ToolConsumer,

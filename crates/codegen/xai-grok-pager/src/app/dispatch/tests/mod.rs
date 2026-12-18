@@ -1,9 +1,5 @@
 //! Tests for the dispatch module tree: shared fixtures and per-domain test modules.
 mod auth;
-mod billing;
-mod cta_e2e;
-mod dashboard;
-mod jump;
 mod mid_text_btw;
 mod mid_text_goal;
 mod modes;
@@ -21,8 +17,6 @@ mod status_line;
 mod task_result;
 mod transcript;
 mod turn;
-mod voice;
-mod voice_clip;
 use super::billing::{
     CreditLimitUpsellMode, credit_limit_upsell_mode, is_max_tier, open_credit_limit_upsell,
     open_free_usage_upsell,

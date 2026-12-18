@@ -159,6 +159,3 @@ pub fn read_draft_images(
         .collect()
 }
 
-#[cfg(test)]
-#[path = "draft_images_tests.rs"]
-mod tests;

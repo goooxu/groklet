@@ -608,6 +608,3 @@ impl SessionActor {
     }
 }
 
-#[cfg(test)]
-#[path = "mcp_file_input_tests.rs"]
-mod tests;

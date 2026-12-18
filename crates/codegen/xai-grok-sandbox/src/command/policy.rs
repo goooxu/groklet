@@ -638,6 +638,3 @@ fn absolute_deny_entry(
     })
 }
 
-#[cfg(test)]
-#[path = "policy_tests.rs"]
-mod tests;

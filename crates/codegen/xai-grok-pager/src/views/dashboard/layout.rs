@@ -487,6 +487,3 @@ fn compute_layout_with_dispatch_inner(
     }
 }
 
-#[cfg(test)]
-#[path = "layout_tests.rs"]
-mod tests;

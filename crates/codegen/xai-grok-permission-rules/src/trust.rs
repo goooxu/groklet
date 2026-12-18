@@ -398,30 +398,6 @@ pub fn workspace_key(cwd: &Path) -> PathBuf {
 
 /// The workspace key derived from git topology, before [`workspace_key`] rejects an over-broad root in favor of the cwd.
 fn git_derived_workspace_key(cwd: &Path) -> PathBuf {
-    // A grok-managed worktree (any creation mode, incl. standalone clones git can't link) collapses onto its recorded source repo so trust is shared.
-    if let Some(source_repo) = crate::worktree::source_repo_for_cwd(&cwd.to_string_lossy()) {
-        // Key on the source repo's git ROOT so every worktree of one repo shares ONE key regardless of the subdir grok -w was launched from
-        // This matches the git-topology branch below
-        // Fall back to the recorded path when the source repo is gone (a standalone worktree whose source was deleted still works)
-        let root = git2::Repository::discover(&source_repo)
-            .ok()
-            .and_then(|r| r.workdir().map(canonicalize_or_owned));
-        return root.unwrap_or_else(|| canonicalize_or_owned(&source_repo));
-    }
-    if let Ok(repo) = git2::Repository::discover(cwd) {
-        // Share one trust key across a repo's worktrees instead of re-prompting per worktree.
-        if repo.is_worktree()
-            && let Ok(main) = git2::Repository::open(repo.commondir())
-            && let Some(main_workdir) = main.workdir()
-            && canonicalize_or_owned(&main_workdir.join(".git"))
-                == canonicalize_or_owned(repo.commondir())
-        {
-            return canonicalize_or_owned(main_workdir);
-        }
-        if let Some(workdir) = repo.workdir() {
-            return canonicalize_or_owned(workdir);
-        }
-    }
     canonicalize_or_owned(cwd)
 }
 

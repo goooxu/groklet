@@ -2310,7 +2310,6 @@ mod turn_completion;
 mod hooks;
 mod interjection;
 mod session_routing;
-mod plugins;
 mod subagents;
 mod subagent_attempt_lifecycle;
 mod goals;

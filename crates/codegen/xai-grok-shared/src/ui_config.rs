@@ -80,11 +80,6 @@ pub struct UiConfig {
     /// Written by the pager's settings modal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_mermaid: Option<String>,
-    /// Hunk-tracker mode the pager advertises to the agent (`agent_only` | `all_dirty` | `off`).
-    /// Written by the pager's settings modal; read at connect time (CLI `--hunk-tracker-mode` / `GROK_HUNK_TRACKER` override it).
-    /// Unset defaults to `off`, which disables hunk tracking entirely.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hunk_tracker_mode: Option<String>,
     /// Voice capture chord behavior: `toggle` or `hold` (hold-to-talk; needs a Kitty-protocol terminal, else falls back to toggle).
     /// Written by the settings modal; unset defaults to `hold`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,7 +266,6 @@ impl Default for UiConfig {
             scroll_lines: None,
             vim_mode: None,
             render_mermaid: None,
-            hunk_tracker_mode: None,
             voice_capture_mode: None,
             voice_stt_language: None,
             voice_keybind_enabled: None,

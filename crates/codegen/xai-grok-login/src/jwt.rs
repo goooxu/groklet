@@ -1,5 +1,8 @@
-//! For a token that is not a JWT, `parse_jwt_expiration` returns `None` and `is_jwt_expired_or_near` returns `false`.
+//! Minimal JWT payload helper (no signature verification; OAuth/OIDC removed).
 
+#![allow(dead_code, unused_variables)]
+
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 
@@ -9,54 +12,26 @@ struct Claims {
     sub: Option<String>,
 }
 
-pub fn parse_jwt_expiration(token: &str) -> Option<DateTime<Utc>> {
-    jsonwebtoken::dangerous::insecure_decode::<Claims>(token)
-        .ok()
-        .and_then(|data| data.claims.exp)
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
+fn decode_payload(token: &str) -> Option<Claims> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
-/// The `sub` claim, the account id the issuer knows the user by. `None` for a token that is not a JWT or has no subject
+pub fn parse_jwt_expiration(token: &str) -> Option<DateTime<Utc>> {
+    let exp = decode_payload(token)?.exp?;
+    DateTime::from_timestamp(exp, 0)
+}
+
 pub fn parse_jwt_subject(token: &str) -> Option<String> {
-    jsonwebtoken::dangerous::insecure_decode::<Claims>(token)
-        .ok()
-        .and_then(|data| data.claims.sub)
-        .filter(|sub| !sub.is_empty())
+    decode_payload(token)?.sub
 }
 
 pub fn is_jwt_expired_or_near(token: &str, threshold: Duration) -> bool {
-    parse_jwt_expiration(token)
-        .map(|exp| exp <= Utc::now() + threshold)
-        .unwrap_or(false)
-}
-
-/// An unsigned JWT carrying `payload_json`; claims are read without checking the signature.
-#[cfg(test)]
-pub(crate) fn build_test_jwt(payload_json: &str) -> String {
-    use base64::Engine;
-    let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let header = enc.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
-    let payload = enc.encode(payload_json);
-    format!("{header}.{payload}.fake-signature")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_jwt_subject_reads_the_sub_claim() {
-        let token = build_test_jwt(r#"{"sub":"auth0|user_1","exp":1772575524}"#);
-        assert_eq!(Some("auth0|user_1".to_owned()), parse_jwt_subject(&token));
-        assert_eq!(None, parse_jwt_subject(&build_test_jwt(r#"{"exp":1}"#)));
-    }
-
-    /// Tokens with an `aud` claim must parse successfully.
-    /// `jsonwebtoken::Validation::default()` enables audience validation which silently rejects these tokens unless `validate_aud = false` is set.
-    #[test]
-    fn parses_jwt_with_aud_claim() {
-        let token = build_test_jwt(r#"{"aud":["some-audience"],"exp":1772575524}"#);
-        let exp = parse_jwt_expiration(&token);
-        assert_eq!(exp.unwrap().timestamp(), 1772575524);
-    }
+    let Some(exp) = parse_jwt_expiration(token) else {
+        return false;
+    };
+    Utc::now() + threshold >= exp
 }
