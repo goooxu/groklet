@@ -10,14 +10,14 @@ use xai_grok_shell::freehand::FreehandEndpointConfig;
 use xai_grok_shell::freehand::compaction::{
     SUMMARY_PREFIX, assemble_compacted_items, prepare_compaction,
 };
-use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent};
+use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent, merge_rollback_items};
 use xai_grok_shell::freehand::snapshots::WorkspaceSnapshots;
 use xai_grok_shell::freehand::store::{
     TRASHED_AT_FILE, UserMessageRecord, append_user_message_record, atomic_write_json,
     clear_title, create_session_in, export_markdown, find_session_in, fork_session_in,
-    list_sessions_in, parse_transcript_items, purge_session_in, read_manifest,
-    read_transcript_items, restore_session_in, session_summary, set_title, trash_session_in,
-    try_lock_session, validate_session_id,
+    fork_session_with_options_in, list_sessions_in, parse_transcript_items, purge_session_in,
+    read_manifest, read_transcript_items, restore_session_in, session_summary, set_title,
+    trash_session_in, try_lock_session, validate_session_id,
 };
 
 fn sample_endpoint() -> FreehandEndpointConfig {
@@ -505,22 +505,28 @@ fn rewind_modes_conversation_only_and_files_only() {
     // Edit workspace file after checkpoint 1
     fs::write(workdir.join("code.rs"), "fn main() { /* v2-good */ }\n").unwrap();
 
-    // 1) ConversationOnly: must truncate transcript to 0 items AND keep v2-good on disk!
+    // 1) ConversationOnly: truncates transcript, messages.json, AND snapshots.json in lockstep,
+    //    while keeping v2-good on disk!
     agent
         .rewind_with_mode(Some(1), xai_grok_shell::session::RewindMode::ConversationOnly)
         .unwrap();
     assert_eq!(read_transcript_items(&dir).unwrap().len(), 0);
+    assert!(snaps.list_checkpoints().is_empty());
     assert_eq!(
         fs::read_to_string(workdir.join("code.rs")).unwrap(),
         "fn main() { /* v2-good */ }\n"
     );
 
-    // 2) Restore transcript items, then run FilesOnly: must revert file to v1 AND keep transcript intact!
+    // 2) Record a new turn + checkpoint on v2-good, mutate to v3-bad, then run FilesOnly:
+    //    must revert file to v2-good AND keep transcript intact!
+    let cp2 = snaps.checkpoint("second ask").unwrap().unwrap();
+    append_user_message_record(&dir, "second ask", 0, Some(cp2.commit)).unwrap();
     agent.items = vec![
         json!({"role": "user", "content": [{"type": "input_text", "text": "keep this chat"}]}),
         json!({"role": "assistant", "content": "kept reply"}),
     ];
     agent.save_transcript(true).unwrap();
+    fs::write(workdir.join("code.rs"), "fn main() { /* v3-bad */ }\n").unwrap();
 
     let file_summary = agent
         .rewind_with_mode(Some(1), xai_grok_shell::session::RewindMode::FilesOnly)
@@ -528,9 +534,138 @@ fn rewind_modes_conversation_only_and_files_only() {
     assert_eq!(file_summary.restored_files, 1);
     assert_eq!(
         fs::read_to_string(workdir.join("code.rs")).unwrap(),
-        "fn main() { /* v1 */ }\n"
+        "fn main() { /* v2-good */ }\n"
     );
     assert_eq!(read_transcript_items(&dir).unwrap().len(), 2);
+}
+
+#[test]
+fn rollback_merge_preserves_current_prompt_and_pending_tool_output() {
+    // Case A: between-turns edit rejected on new user prompt -> must NOT lose current prompt
+    let last_good = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "turn 1"}]}),
+        json!({"role": "assistant", "content": "reply 1"}),
+    ];
+    let current = vec![
+        json!({"role": "bogus_invalid", "content": "bad"}),
+        json!({"role": "user", "content": [{"type": "input_text", "text": "turn 2 question"}]}),
+    ];
+    let merged = merge_rollback_items(
+        last_good,
+        &current,
+        Some("turn 2 question"),
+        "[harness] restored",
+    );
+    assert_eq!(merged.len(), 4);
+    assert!(
+        merged
+            .get(2)
+            .and_then(|v| v.get("content"))
+            .and_then(|v| v.get(0))
+            .and_then(|v| v.get("text"))
+            .and_then(Value::as_str)
+            == Some("turn 2 question")
+    );
+
+    // Case B: mid-turn bash edit rejected -> last_good has dangling function_call("c9");
+    //         must re-attach function_call_output("c9") from current_items so retry doesn't 400!
+    let last_good_mid = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "run bash"}]}),
+        json!({"type": "function_call", "call_id": "c9", "name": "bash", "arguments": "{}"}),
+    ];
+    let current_mid = vec![
+        json!({"role": "bogus"}),
+        json!({"type": "function_call_output", "call_id": "c9", "output": "ok-output"}),
+    ];
+    let merged_mid = merge_rollback_items(last_good_mid, &current_mid, None, "[harness] restored");
+    assert_eq!(merged_mid.len(), 4);
+    assert_eq!(
+        merged_mid
+            .get(2)
+            .and_then(|v| v.get("type"))
+            .and_then(Value::as_str),
+        Some("function_call_output")
+    );
+    assert_eq!(
+        merged_mid
+            .get(2)
+            .and_then(|v| v.get("call_id"))
+            .and_then(Value::as_str),
+        Some("c9")
+    );
+}
+
+#[test]
+fn fork_with_new_cwd_and_model_persists_to_disk() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd1 = tmp.path().join("proj1");
+    let cwd2 = tmp.path().join("proj2");
+    fs::create_dir_all(&cwd1).unwrap();
+    fs::create_dir_all(&cwd2).unwrap();
+
+    let src = create_session_in(&root, &cwd1, &sample_endpoint(), true, Some("20261218-070000-src111"))
+        .unwrap();
+    let forked = fork_session_with_options_in(
+        &root,
+        &src,
+        Some("20261218-070001-dst222"),
+        None,
+        Some(&cwd2),
+        Some("override-model-v2"),
+    )
+    .unwrap();
+
+    let manifest = read_manifest(&forked).unwrap();
+    assert_eq!(manifest.cwd, cwd2.to_string_lossy());
+    assert_eq!(manifest.project.as_deref(), Some(cwd2.to_string_lossy().as_ref()));
+    let cfg: Value =
+        serde_json::from_str(&fs::read_to_string(forked.join("config.json")).unwrap()).unwrap();
+    assert_eq!(cfg.get("model").and_then(Value::as_str), Some("override-model-v2"));
+    assert_eq!(
+        cfg.get("workdir").and_then(Value::as_str),
+        Some(cwd2.to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn snapshot_rewind_handles_file_replaced_by_dir_and_prunes_empty_dirs() {
+    let has_git = Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_git {
+        return;
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let workdir = tmp.path().join("workspace");
+    let session_dir = tmp.path().join("20261218-070200-dirfix");
+    let store_root = tmp.path().join("snapshots");
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&session_dir).unwrap();
+
+    fs::write(workdir.join("target_item"), "original-file\n").unwrap();
+
+    let snaps = WorkspaceSnapshots::with_store_root(&session_dir, &workdir, &store_root);
+    let cp = snaps.checkpoint("before dir swap").unwrap().unwrap();
+
+    // Replace tracked file `target_item` with a directory containing a file, plus add nested subdir
+    fs::remove_file(workdir.join("target_item")).unwrap();
+    fs::create_dir_all(workdir.join("target_item")).unwrap();
+    fs::write(workdir.join("target_item").join("inner.txt"), "conflict\n").unwrap();
+    fs::create_dir_all(workdir.join("nested").join("deep")).unwrap();
+    fs::write(workdir.join("nested").join("deep").join("temp.txt"), "junk\n").unwrap();
+
+    let summary = snaps.rewind_to_commit(&cp.commit).unwrap();
+    assert_eq!(summary.restored_files, 1);
+    assert_eq!(summary.removed_files, 2);
+    assert_eq!(
+        fs::read_to_string(workdir.join("target_item")).unwrap(),
+        "original-file\n"
+    );
+    assert!(!workdir.join("nested").exists(), "newly emptied dirs must be pruned");
 }
 
 #[test]

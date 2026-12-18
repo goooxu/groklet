@@ -10,7 +10,7 @@
 //!
 //! Zero Rust `git2`/`gix` dependency; degrades gracefully if `git` is absent or `cwd` is `/` / `$HOME`.
 
-use crate::freehand::freehand_snapshots_root;
+use crate::freehand::{ensure_private_dir, freehand_home, freehand_snapshots_root};
 use crate::freehand::store::{atomic_write_json, sha256_hex};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -182,6 +182,9 @@ impl WorkspaceSnapshots {
 
     fn ensure_initialized(&self) -> Result<()> {
         if !self.git_dir.join("HEAD").exists() {
+            if self.git_dir.starts_with(freehand_home()) {
+                ensure_private_dir(&freehand_home());
+            }
             fs::create_dir_all(&self.git_dir)?;
             let out = Command::new("git")
                 .args(["init", "--bare", "--quiet"])
@@ -343,6 +346,36 @@ impl WorkspaceSnapshots {
         })
     }
 
+    /// Truncate `snapshots.json` when conversation history is truncated without file restore
+    /// (e.g. `ConversationOnly` rewind or `fork` with `rewind_users`), preventing index drift.
+    pub fn truncate_from(&self, first_dropped_commit: Option<&str>, keep_len: usize) -> Result<()> {
+        if !self.index_path.is_file() {
+            return Ok(());
+        }
+        let checkpoints = self.list_checkpoints();
+        let cut = first_dropped_commit
+            .and_then(|sha| checkpoints.iter().position(|c| c.commit == sha))
+            .unwrap_or_else(|| keep_len.min(checkpoints.len()));
+        if cut < checkpoints.len() {
+            let kept = checkpoints.get(..cut).unwrap_or_default();
+            self.save_checkpoints(kept)?;
+        }
+        Ok(())
+    }
+
+    /// Rewind workspace files back to the checkpoint matching exact `commit_sha`.
+    pub fn rewind_to_commit(&self, commit_sha: &str) -> Result<RewindSummary> {
+        if let Some(reason) = &self.disabled_reason {
+            bail!("cannot rewind: {reason}");
+        }
+        let checkpoints = self.list_checkpoints();
+        let pos = checkpoints
+            .iter()
+            .position(|c| c.commit == commit_sha)
+            .ok_or_else(|| anyhow::anyhow!("snapshot commit '{}' not found in snapshots.json", commit_sha))?;
+        self.rewind_at_position(checkpoints, pos)
+    }
+
     /// Rewind workspace files back to the checkpoint at 1-indexed `target_index`
     /// (or the most recent checkpoint when `None`), matching upstream `restore_to` semantics.
     pub fn rewind_to(&self, target_index: Option<usize>) -> Result<RewindSummary> {
@@ -358,6 +391,14 @@ impl WorkspaceSnapshots {
             Some(idx) => bail!("snapshot checkpoint #{idx} not found (have {})", checkpoints.len()),
             None => checkpoints.len() - 1,
         };
+        self.rewind_at_position(checkpoints, pos)
+    }
+
+    fn rewind_at_position(
+        &self,
+        checkpoints: Vec<SnapshotEntry>,
+        pos: usize,
+    ) -> Result<RewindSummary> {
         let target = checkpoints
             .get(pos)
             .ok_or_else(|| anyhow::anyhow!("snapshot checkpoint missing"))?
@@ -414,28 +455,45 @@ impl WorkspaceSnapshots {
                 i += 2;
             }
 
-            if !to_restore.is_empty() {
-                let literal_paths: Vec<String> =
-                    to_restore.iter().map(|p| format!(":(literal){p}")).collect();
-                let mut args: Vec<&str> = vec!["checkout", &target.commit, "--"];
-                for lp in &literal_paths {
-                    args.push(lp.as_str());
-                }
-                let co = self.run_git(&args)?;
-                if !co.status.success() {
-                    bail!(
-                        "snapshot restore failed: {}",
-                        String::from_utf8_lossy(&co.stderr).trim()
-                    );
-                }
-            }
-
+            // 1) Remove newly created files FIRST (avoids file/dir collision if a tracked file
+            //    was replaced with a directory), and prune any newly emptied parent directories.
             let mut removed = 0usize;
             for rel in &to_remove {
                 let abs = self.workdir.join(rel);
                 if abs.is_file() || abs.is_symlink() {
-                    let _ = fs::remove_file(&abs);
-                    removed += 1;
+                    if fs::remove_file(&abs).is_ok() {
+                        removed += 1;
+                    }
+                    let mut parent = abs.parent();
+                    while let Some(dir) = parent {
+                        if dir == self.workdir || !dir.starts_with(&self.workdir) {
+                            break;
+                        }
+                        if fs::remove_dir(dir).is_err() {
+                            break;
+                        }
+                        parent = dir.parent();
+                    }
+                }
+            }
+
+            // 2) Restore modified/deleted files in batches of 200 (matches upstream snapshots.py,
+            //    preventing argv E2BIG on large restores) with `:(literal)` pathspec escaping.
+            if !to_restore.is_empty() {
+                let literal_paths: Vec<String> =
+                    to_restore.iter().map(|p| format!(":(literal){p}")).collect();
+                for chunk in literal_paths.chunks(200) {
+                    let mut args: Vec<&str> = vec!["checkout", &target.commit, "--"];
+                    for lp in chunk {
+                        args.push(lp.as_str());
+                    }
+                    let co = self.run_git(&args)?;
+                    if !co.status.success() {
+                        bail!(
+                            "snapshot restore failed: {}",
+                            String::from_utf8_lossy(&co.stderr).trim()
+                        );
+                    }
                 }
             }
 

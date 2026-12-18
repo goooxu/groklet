@@ -127,7 +127,10 @@ impl FreehandAgent {
         let cwd = PathBuf::from(&manifest.cwd);
         let prompt = fs::read_to_string(session_dir.join("prompt.md"))
             .unwrap_or_else(|_| crate::freehand::store::render_prompt(&session_dir, manifest.interactive));
-        let meta = read_meta(&session_dir);
+        let mut meta = read_meta(&session_dir);
+        if meta.t0 <= 0.0 {
+            meta.t0 = Utc::now().timestamp_millis() as f64 / 1000.0;
+        }
         let edited_pending = meta.transcript_edit_pending;
 
         let transcript_path = session_dir.join("transcript.json");
@@ -212,9 +215,18 @@ impl FreehandAgent {
         Ok(())
     }
 
+    /// Total elapsed seconds since session start (`meta.t0`), preserved across resumes.
+    fn elapsed_secs(&self) -> f64 {
+        let now = Utc::now().timestamp_millis() as f64 / 1000.0;
+        if self.meta.t0 > 0.0 {
+            (now - self.meta.t0).max(0.0)
+        } else {
+            self.started_at.elapsed().as_secs_f64()
+        }
+    }
+
     pub fn save_meta(&mut self) -> Result<()> {
-        self.meta.elapsed_s =
-            ((self.started_at.elapsed().as_secs_f64()) * 10.0).round() / 10.0;
+        self.meta.elapsed_s = (self.elapsed_secs() * 10.0).round() / 10.0;
         atomic_write_json(&self.session_dir.join(".state").join("meta.json"), &self.meta)?;
         Ok(())
     }
@@ -314,7 +326,7 @@ impl FreehandAgent {
             }
             _ => String::new(),
         };
-        let elapsed = self.started_at.elapsed().as_secs_f64();
+        let elapsed = self.elapsed_secs();
         format!(
             "[harness] turn {} | context {}{} tokens | total in {} out {} | elapsed {:.1}s",
             self.meta.turn,
@@ -390,7 +402,10 @@ impl FreehandAgent {
             }
             self.flush_pending_notes();
 
-            let resp = self.call_model_with_rollback(&cancel, &mut on_event).await?;
+            let current_prompt = (round == 0).then_some(user_input);
+            let resp = self
+                .call_model_with_rollback(current_prompt, &cancel, &mut on_event)
+                .await?;
 
             // API accepted our transcript -> clear pending edit flag!
             self.edited_pending = false;
@@ -641,16 +656,24 @@ impl FreehandAgent {
             crate::session::RewindMode::All | crate::session::RewindMode::ConversationOnly
         );
 
+        let msgs = read_messages(&self.session_dir);
+        let target_1 = match target_user_index {
+            Some(idx) if idx >= 1 => idx,
+            _ => msgs.len().max(1),
+        };
+        let target_commit = msgs
+            .get(target_1.saturating_sub(1))
+            .and_then(|m| m.commit.clone());
+
         let summary = if do_files {
-            self.snapshots.rewind_to(target_user_index)?
+            if let Some(ref sha) = target_commit {
+                self.snapshots.rewind_to_commit(sha)?
+            } else {
+                self.snapshots.rewind_to(target_user_index)?
+            }
         } else {
-            let msgs = read_messages(&self.session_dir);
-            let target_1 = match target_user_index {
-                Some(idx) if idx >= 1 => idx,
-                _ => msgs.len().max(1),
-            };
             RewindSummary {
-                target_commit: String::new(),
+                target_commit: target_commit.clone().unwrap_or_default(),
                 target_user_index: target_1,
                 restored_files: 0,
                 removed_files: 0,
@@ -658,12 +681,18 @@ impl FreehandAgent {
             }
         };
 
-        let keep_users = summary.target_user_index.saturating_sub(1);
+        let keep_users = target_1.saturating_sub(1);
         if do_conv {
             self.items = truncate_items_to_user_count(&self.items, keep_users);
-            let mut msgs = read_messages(&self.session_dir);
-            msgs.truncate(keep_users);
-            atomic_write_json(&self.session_dir.join("messages.json"), &msgs)?;
+            let mut msgs_mut = msgs;
+            msgs_mut.truncate(keep_users);
+            atomic_write_json(&self.session_dir.join("messages.json"), &msgs_mut)?;
+            // Keep snapshots.json aligned when ConversationOnly truncates without file restore.
+            if !do_files {
+                let _ = self
+                    .snapshots
+                    .truncate_from(target_commit.as_deref(), keep_users);
+            }
             self.edited_pending = false;
             self.save_transcript(true)?;
             self.save_meta()?;
@@ -687,6 +716,7 @@ impl FreehandAgent {
 
     async fn call_model_with_rollback(
         &mut self,
+        current_user_input: Option<&str>,
         cancel: &CancellationToken,
         on_event: &mut impl FnMut(FreehandEvent),
     ) -> Result<ApiResponse> {
@@ -698,12 +728,13 @@ impl FreehandAgent {
             Err(err) if self.edited_pending && err.is_bad_request() && self.last_good_path().is_file() => {
                 let reason = err.into_anyhow().to_string();
                 let raw = fs::read_to_string(self.last_good_path())?;
-                self.items = parse_transcript_items(&raw)?;
-                self.edited_pending = false;
+                let last_good = parse_transcript_items(&raw)?;
                 let note = format!(
                     "[harness] the API rejected your edited transcript ({reason}); restored transcript.last_good.json."
                 );
-                self.items.push(user_text_item(&note));
+                self.items =
+                    merge_rollback_items(last_good, &self.items, current_user_input, &note);
+                self.edited_pending = false;
                 on_event(FreehandEvent::HarnessNote(note));
                 self.save_transcript(true)?;
                 self.send_responses_request(&self.prompt.clone(), &self.items.clone(), true, cancel, on_event)
@@ -822,45 +853,24 @@ impl FreehandAgent {
             buf.extend_from_slice(&bytes);
             while let Some(idx) = buf.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = buf.drain(..=idx).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
-                let trimmed = line.trim();
-                let Some(data) = trimmed.strip_prefix("data:") else {
-                    continue;
-                };
-                let payload = data.trim();
-                if payload.is_empty() || payload == "[DONE]" {
-                    continue;
-                }
-                let Ok(ev) = serde_json::from_str::<Value>(payload) else {
-                    continue;
-                };
-                let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
-                match ev_type {
-                    "response.output_text.delta" => {
-                        if let Some(delta) = ev.get("delta").and_then(Value::as_str) {
-                            streamed_text.push_str(delta);
-                            on_event(FreehandEvent::TextDelta(delta.to_string()));
-                        }
-                    }
-                    "response.output_item.done" => {
-                        if let Some(item) = ev.get("item") {
-                            fallback_items.push(item.clone());
-                        }
-                    }
-                    "response.completed" | "response.incomplete" => {
-                        if let Some(r) = ev.get("response") {
-                            completed_response = Some(r.clone());
-                        }
-                    }
-                    "response.failed" | "error" => {
-                        return Err(ApiCallError::Http {
-                            status: 400,
-                            body: ev.to_string(),
-                        });
-                    }
-                    _ => {}
-                }
+                process_sse_line(
+                    &line_bytes,
+                    &mut streamed_text,
+                    &mut fallback_items,
+                    &mut completed_response,
+                    on_event,
+                )?;
             }
+        }
+        // Flush any final SSE event if the stream closed without a trailing newline.
+        if !buf.is_empty() {
+            process_sse_line(
+                &buf,
+                &mut streamed_text,
+                &mut fallback_items,
+                &mut completed_response,
+                on_event,
+            )?;
         }
 
         if let Some(final_obj) = completed_response {
@@ -973,6 +983,113 @@ impl FreehandAgent {
         };
         (exit_code, formatted)
     }
+}
+
+fn process_sse_line(
+    line_bytes: &[u8],
+    streamed_text: &mut String,
+    fallback_items: &mut Vec<Value>,
+    completed_response: &mut Option<Value>,
+    on_event: &mut impl FnMut(FreehandEvent),
+) -> std::result::Result<(), ApiCallError> {
+    let line = String::from_utf8_lossy(line_bytes);
+    let trimmed = line.trim();
+    let Some(data) = trimmed.strip_prefix("data:") else {
+        return Ok(());
+    };
+    let payload = data.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return Ok(());
+    }
+    let Ok(ev) = serde_json::from_str::<Value>(payload) else {
+        return Ok(());
+    };
+    let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+    match ev_type {
+        "response.output_text.delta" => {
+            if let Some(delta) = ev.get("delta").and_then(Value::as_str) {
+                streamed_text.push_str(delta);
+                on_event(FreehandEvent::TextDelta(delta.to_string()));
+            }
+        }
+        "response.output_item.done" => {
+            if let Some(item) = ev.get("item") {
+                fallback_items.push(item.clone());
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            if let Some(r) = ev.get("response") {
+                *completed_response = Some(r.clone());
+            }
+        }
+        "response.failed" | "error" => {
+            return Err(ApiCallError::Http {
+                status: 400,
+                body: ev.to_string(),
+            });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Merge `last_good` transcript on HTTP 400 rollback while preserving:
+/// 1. Any `function_call_output` from `current_items` matching dangling `function_call` IDs in `last_good`
+///    (mid-turn bash edit rejected by API — avoids a second 400 for missing tool output).
+/// 2. The current turn's `user_input` if `last_good` predates it (between-turns edit rejected on new prompt).
+pub fn merge_rollback_items(
+    mut last_good: Vec<Value>,
+    current_items: &[Value],
+    current_user_input: Option<&str>,
+    harness_note: &str,
+) -> Vec<Value> {
+    let mut open_calls: Vec<String> = Vec::new();
+    for item in &last_good {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "function_call"
+            && let Some(id) = item
+                .get("call_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+        {
+            open_calls.push(id.to_string());
+        } else if kind == "function_call_output"
+            && let Some(id) = item.get("call_id").and_then(Value::as_str)
+        {
+            open_calls.retain(|c| c != id);
+        }
+    }
+
+    if !open_calls.is_empty() {
+        for call_id in open_calls {
+            if let Some(out_item) = current_items.iter().rev().find(|it| {
+                it.get("type").and_then(Value::as_str) == Some("function_call_output")
+                    && it.get("call_id").and_then(Value::as_str) == Some(call_id.as_str())
+            }) {
+                last_good.push(out_item.clone());
+            } else {
+                last_good.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": "[harness] tool output unavailable after transcript rollback"
+                }));
+            }
+        }
+    }
+
+    if let Some(prompt) = current_user_input {
+        let already_last = last_good
+            .iter()
+            .rev()
+            .find(|it| crate::freehand::store::is_real_user_message(it))
+            .is_some_and(|it| extract_item_text(it) == prompt);
+        if !already_last {
+            last_good.push(user_text_item(prompt));
+        }
+    }
+
+    last_good.push(user_text_item(harness_note));
+    last_good
 }
 
 fn user_text_item(text: &str) -> Value {

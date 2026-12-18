@@ -14,7 +14,8 @@
 //! - `.state/session.lock`              — exclusive `fs2` lock held during turns & trash
 
 use crate::freehand::{
-    FreehandEndpointConfig, freehand_sessions_root, freehand_trash_root,
+    FreehandEndpointConfig, ensure_private_dir, freehand_home, freehand_sessions_root,
+    freehand_trash_root,
 };
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -342,6 +343,7 @@ pub fn create_session(
     interactive: bool,
     explicit_id: Option<&str>,
 ) -> Result<PathBuf> {
+    ensure_private_dir(&freehand_home());
     create_session_in(&freehand_sessions_root(), cwd, endpoint, interactive, explicit_id)
 }
 
@@ -672,22 +674,43 @@ pub fn fork_session_in(
     explicit_id: Option<&str>,
     rewind_users: Option<usize>,
 ) -> Result<PathBuf> {
+    fork_session_with_options_in(root, src_dir, explicit_id, rewind_users, None, None)
+}
+
+/// Fork a FreeHand session with optional `new_cwd` and `new_model` overrides persisted to
+/// `session.json` and `config.json`, keeping `snapshots.json` synced when `rewind_users` truncates.
+pub fn fork_session_with_options_in(
+    root: &Path,
+    src_dir: &Path,
+    explicit_id: Option<&str>,
+    rewind_users: Option<usize>,
+    new_cwd: Option<&Path>,
+    new_model: Option<&str>,
+) -> Result<PathBuf> {
     let src_manifest = read_manifest(src_dir)?;
-    let src_endpoint: FreehandEndpointConfig =
+    let mut src_endpoint: FreehandEndpointConfig =
         serde_json::from_str(&fs::read_to_string(src_dir.join("config.json"))?)?;
+    let effective_cwd = new_cwd
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(&src_manifest.cwd));
+    if let Some(m) = new_model.filter(|s| !s.trim().is_empty()) {
+        src_endpoint.model = m.to_string();
+    }
+
     let new_dir = create_session_in(
         root,
-        Path::new(&src_manifest.cwd),
+        &effective_cwd,
         &src_endpoint,
         src_manifest.interactive,
         explicit_id,
     )?;
 
-    for fname in ["config.json", "snapshots.json"] {
-        let src_file = src_dir.join(fname);
-        if src_file.is_file() {
-            fs::copy(&src_file, new_dir.join(fname))?;
-        }
+    // Copy snapshots.json (keeping same-cwd checkpoints); config.json was already written with
+    // updated workdir/model via create_session_in.
+    let src_snaps = src_dir.join("snapshots.json");
+    if src_snaps.is_file() {
+        fs::copy(&src_snaps, new_dir.join("snapshots.json"))?;
     }
     // Re-render prompt.md so `{transcript_path}` points to the NEW forked session!
     let new_prompt = render_prompt(&new_dir, src_manifest.interactive);
@@ -703,8 +726,12 @@ pub fn fork_session_in(
     let mut meta = read_meta(src_dir);
 
     if let Some(keep_users) = rewind_users {
+        let drop_commit = messages.get(keep_users).and_then(|m| m.commit.clone());
         items = truncate_items_to_user_count(&items, keep_users);
         messages.truncate(keep_users);
+        // Keep snapshots.json in sync with truncated messages.json so future rewinds stay aligned.
+        let snaps = crate::freehand::snapshots::WorkspaceSnapshots::new(&new_dir, &effective_cwd);
+        let _ = snaps.truncate_from(drop_commit.as_deref(), keep_users);
         append_journal_event(
             &new_dir,
             &serde_json::json!({
@@ -801,6 +828,7 @@ pub fn trash_session_in(sessions_root: &Path, trash_root: &Path, query: &str) ->
 }
 
 pub fn trash_session(query: &str) -> Result<PathBuf> {
+    ensure_private_dir(&freehand_home());
     trash_session_in(&freehand_sessions_root(), &freehand_trash_root(), query)
 }
 

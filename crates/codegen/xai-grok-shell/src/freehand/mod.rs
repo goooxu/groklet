@@ -22,7 +22,7 @@ use crate::agent::config::{Config as AgentConfig, ModelEntry, resolve_model_list
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Session management mode selectable via CLI `--session-mode`, env `GROKLET_SESSION_MODE`,
 /// or `[session] mode = ...` in `~/.groklet/config.toml`.
@@ -294,12 +294,13 @@ pub fn resolve_endpoint_config(
     }
 }
 
-/// Resolve the FreeHand home directory (compatible with upstream `microsoft/FreeHand`):
+/// Resolve the FreeHand home directory (pure path computation; no filesystem side effects).
+/// Precedence (compatible with upstream `microsoft/FreeHand`):
 /// 1. `$FREEHAND_HOME` if set and non-empty
 /// 2. `$GROKLET_HOME/freehand` if `GROKLET_HOME` is explicitly set (keeps isolated/test runs hermetic)
 /// 3. `~/.freehand` (exact upstream FreeHand default home)
 pub fn freehand_home() -> PathBuf {
-    let dir = if let Ok(fh) = std::env::var("FREEHAND_HOME")
+    if let Ok(fh) = std::env::var("FREEHAND_HOME")
         && !fh.trim().is_empty()
     {
         PathBuf::from(fh)
@@ -311,21 +312,23 @@ pub fn freehand_home() -> PathBuf {
         PathBuf::from(home).join(".freehand")
     } else {
         PathBuf::from(".freehand")
-    };
+    }
+}
 
+/// Ensure a FreeHand home/parent directory exists with owner-only `0700` permissions on Unix.
+/// Called only on write paths so read-only commands (`sessions list`) never create directories.
+pub fn ensure_private_dir(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(()) = std::fs::create_dir_all(&dir) {
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        if std::fs::create_dir_all(dir).is_ok() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::create_dir_all(dir);
     }
-
-    dir
 }
 
 /// Root directory for FreeHand sessions (`$FREEHAND_HOME/sessions`, default `~/.freehand/sessions`).

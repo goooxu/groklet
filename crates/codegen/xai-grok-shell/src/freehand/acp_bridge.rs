@@ -14,8 +14,8 @@ use crate::extensions::usage::SessionUsageResponse;
 use crate::freehand::runtime::{FreehandAgent, FreehandEvent};
 use crate::freehand::store::{
     SessionSummary, atomic_write_json, clear_title, create_session, extract_item_text,
-    find_session, fork_session_in, list_sessions, read_messages, read_transcript_items, set_title,
-    trash_session,
+    find_session, fork_session_with_options_in, list_sessions, read_messages,
+    read_transcript_items, set_title, trash_session,
 };
 use crate::freehand::{freehand_sessions_root, resolve_endpoint_config};
 use crate::session::fork::{ForkSessionRequest, ForkSessionResponse};
@@ -817,11 +817,18 @@ async fn handle_ext_session_fork(args: &acp::ExtRequest) -> Result<acp::ExtRespo
     let req: ForkSessionRequest = crate::extensions::parse_params(args)?;
     let src_dir = find_session(&req.source_session_id, Some(std::path::Path::new(&req.source_cwd)))
         .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
-    let new_dir = fork_session_in(
+    let new_cwd_opt = if req.new_cwd.trim().is_empty() {
+        None
+    } else {
+        Some(std::path::Path::new(&req.new_cwd))
+    };
+    let new_dir = fork_session_with_options_in(
         &freehand_sessions_root(),
         &src_dir,
         req.new_session_id.as_deref(),
         req.target_prompt_index,
+        new_cwd_opt,
+        req.new_model_id.as_deref(),
     )
     .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
     let new_id = new_dir
@@ -829,13 +836,16 @@ async fn handle_ext_session_fork(args: &acp::ExtRequest) -> Result<acp::ExtRespo
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_string();
+    let persisted_cwd = crate::freehand::store::read_manifest(&new_dir)
+        .map(|m| m.cwd)
+        .unwrap_or_else(|_| req.new_cwd.clone());
     let copied_items = read_transcript_items(&new_dir).map(|v| v.len()).unwrap_or(0);
     let resp = ForkSessionResponse {
         new_session_id: new_id,
         chat_messages_copied: copied_items,
         updates_copied: 0,
         plan_state_copied: false,
-        new_cwd: req.new_cwd,
+        new_cwd: persisted_cwd,
         parent_session_id: req.source_session_id,
         new_model_id: req.new_model_id,
     };
@@ -879,27 +889,55 @@ async fn handle_ext_rewind_points(
     let checkpoints = snaps.list_checkpoints();
     let msgs = read_messages(&fh.session_dir);
 
-    let points: Vec<RewindPointInfo> = checkpoints
-        .into_iter()
-        .enumerate()
-        .map(|(idx, cp)| {
-            let created_at = chrono::DateTime::from_timestamp(cp.time as i64, 0)
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-            let preview = msgs
-                .get(idx)
-                .and_then(|m| m.text.clone())
-                .filter(|t| !t.trim().is_empty())
-                .or_else(|| if cp.label.is_empty() { None } else { Some(cp.label) });
-            RewindPointInfo {
-                prompt_index: idx,
-                created_at,
-                num_file_snapshots: 1,
-                has_file_changes: true,
-                prompt_preview: preview,
-            }
-        })
-        .collect();
+    // Anchor rewind points on `messages.json` (each entry carries its exact snapshot `commit` SHA),
+    // falling back to `snapshots.json` for legacy/upstream sessions without `messages.json`.
+    let points: Vec<RewindPointInfo> = if !msgs.is_empty() {
+        msgs.into_iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let created_at = chrono::DateTime::from_timestamp(m.time as i64, 0)
+                    .map(|dt| dt.to_rfc3339())
+                    .unwrap_or_default();
+                let matching_cp = m
+                    .commit
+                    .as_deref()
+                    .and_then(|sha| checkpoints.iter().find(|c| c.commit == sha));
+                let has_file_changes = matching_cp.is_some();
+                let preview = m
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| {
+                        matching_cp
+                            .filter(|c| !c.label.is_empty())
+                            .map(|c| c.label.clone())
+                    });
+                RewindPointInfo {
+                    prompt_index: idx,
+                    created_at,
+                    num_file_snapshots: usize::from(has_file_changes),
+                    has_file_changes,
+                    prompt_preview: preview,
+                }
+            })
+            .collect()
+    } else {
+        checkpoints
+            .into_iter()
+            .enumerate()
+            .map(|(idx, cp)| {
+                let created_at = chrono::DateTime::from_timestamp(cp.time as i64, 0)
+                    .map(|dt| dt.to_rfc3339())
+                    .unwrap_or_default();
+                RewindPointInfo {
+                    prompt_index: idx,
+                    created_at,
+                    num_file_snapshots: 1,
+                    has_file_changes: true,
+                    prompt_preview: (!cp.label.is_empty()).then_some(cp.label),
+                }
+            })
+            .collect()
+    };
 
     crate::extensions::to_raw_response(&RewindPointsResponse {
         rewind_points: points,
