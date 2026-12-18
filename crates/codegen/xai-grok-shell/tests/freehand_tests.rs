@@ -29,6 +29,7 @@ fn sample_endpoint() -> FreehandEndpointConfig {
         auth: "api_key".to_string(),
         api_key: Some("secret-should-not-persist".to_string()),
         api_key_env: None,
+        auth_provider: None,
         reasoning_effort: None,
         context_window: Some(128_000),
         bash_timeout_s: 30,
@@ -677,6 +678,46 @@ fn snapshot_rewind_handles_file_replaced_by_dir_and_prunes_empty_dirs() {
         "original-file\n"
     );
     assert!(!workdir.join("nested").exists(), "newly emptied dirs must be pruned");
+}
+
+#[tokio::test]
+async fn auth_provider_mints_caches_and_never_persists_secret_to_disk() {
+    let raw_toml = r#"
+[models]
+default = "vault-model"
+
+[auth_provider.test-vault]
+command = "sh"
+args = ["-c", "printf '{\"access_token\":\"minted-dynamic-token-99\",\"expires_in\":3600}'"]
+token_ttl_secs = 3600
+
+[model.vault-model]
+model = "vault-model"
+base_url = "https://api.example.com/v1"
+auth_provider = "test-vault"
+"#;
+    let parsed: toml::Value = toml::from_str(raw_toml).unwrap();
+    let agent_cfg = xai_grok_shell::agent::config::Config::new_from_toml_cfg(&parsed).unwrap();
+    let ep = xai_grok_shell::freehand::resolve_endpoint_config(&agent_cfg, None, None);
+
+    assert!(ep.auth_provider.is_some(), "auth_provider must be resolved");
+    assert!(ep.resolve_bearer().is_none(), "sync resolve must not run command");
+
+    // Async resolve invokes command and caches token
+    let tok1 = ep.resolve_bearer_async().await.unwrap();
+    assert_eq!(tok1.as_deref(), Some("minted-dynamic-token-99"));
+    let tok2 = ep.resolve_bearer_async().await.unwrap();
+    assert_eq!(tok2.as_deref(), Some("minted-dynamic-token-99"));
+
+    // Persisting config.json must never leak the minted token or auth_provider internals
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+    let dir = create_session_in(&root, &cwd, &ep, true, Some("20261218-080000-auth01")).unwrap();
+    let cfg_disk = fs::read_to_string(dir.join("config.json")).unwrap();
+    assert!(!cfg_disk.contains("minted-dynamic-token-99"));
+    assert!(!cfg_disk.contains("test-vault"));
 }
 
 #[test]

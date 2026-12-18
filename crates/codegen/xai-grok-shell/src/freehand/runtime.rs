@@ -82,6 +82,10 @@ impl ApiCallError {
         matches!(self, Self::Http { status: 400 | 422, .. })
     }
 
+    fn is_unauthorized(&self) -> bool {
+        matches!(self, Self::Http { status: 401, .. })
+    }
+
     fn is_streaming_disabled(&self) -> bool {
         matches!(
             self,
@@ -753,27 +757,93 @@ impl FreehandAgent {
         cancel: &CancellationToken,
         on_event: &mut impl FnMut(FreehandEvent),
     ) -> std::result::Result<ApiResponse, ApiCallError> {
-        let want_stream = !self.streaming_disabled;
-        match self
-            .send_responses_once(instructions, items, include_bash_tool, want_stream, cancel, on_event)
+        let bearer = self
+            .endpoint
+            .resolve_bearer_async()
             .await
-        {
+            .map_err(ApiCallError::Transport)?;
+
+        let res = self
+            .send_responses_with_stream_fallback(
+                instructions,
+                items,
+                include_bash_tool,
+                bearer.as_deref(),
+                cancel,
+                on_event,
+            )
+            .await;
+
+        match res {
             Ok(resp) => Ok(resp),
-            Err(err) if want_stream && err.is_streaming_disabled() => {
-                self.streaming_disabled = true;
-                self.send_responses_once(instructions, items, include_bash_tool, false, cancel, on_event)
-                    .await
+            Err(err) if err.is_unauthorized() && self.endpoint.auth_provider.is_some() => {
+                let rejected = bearer.as_deref().unwrap_or("");
+                if let Some(fresh) = self.endpoint.recover_rejected_bearer(rejected).await {
+                    return self
+                        .send_responses_with_stream_fallback(
+                            instructions,
+                            items,
+                            include_bash_tool,
+                            Some(fresh.as_str()),
+                            cancel,
+                            on_event,
+                        )
+                        .await;
+                }
+                Err(err)
             }
             Err(err) => Err(err),
         }
     }
 
+    async fn send_responses_with_stream_fallback(
+        &mut self,
+        instructions: &str,
+        items: &[Value],
+        include_bash_tool: bool,
+        bearer: Option<&str>,
+        cancel: &CancellationToken,
+        on_event: &mut impl FnMut(FreehandEvent),
+    ) -> std::result::Result<ApiResponse, ApiCallError> {
+        let want_stream = !self.streaming_disabled;
+        match self
+            .send_responses_once(
+                instructions,
+                items,
+                include_bash_tool,
+                want_stream,
+                bearer,
+                cancel,
+                on_event,
+            )
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(err) if want_stream && err.is_streaming_disabled() => {
+                self.streaming_disabled = true;
+                self.send_responses_once(
+                    instructions,
+                    items,
+                    include_bash_tool,
+                    false,
+                    bearer,
+                    cancel,
+                    on_event,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn send_responses_once(
         &self,
         instructions: &str,
         items: &[Value],
         include_bash_tool: bool,
         stream: bool,
+        bearer: Option<&str>,
         cancel: &CancellationToken,
         on_event: &mut impl FnMut(FreehandEvent),
     ) -> std::result::Result<ApiResponse, ApiCallError> {
@@ -795,8 +865,8 @@ impl FreehandAgent {
         }
 
         let mut req = self.http.post(&url).json(&body);
-        if let Some(bearer) = self.endpoint.resolve_bearer() {
-            req = req.bearer_auth(bearer);
+        if let Some(token) = bearer {
+            req = req.bearer_auth(token);
         }
         for (k, v) in &self.endpoint.extra_headers {
             req = req.header(k.as_str(), v.as_str());
@@ -1207,6 +1277,7 @@ mod tests {
             auth: "api_key".to_string(),
             api_key: None,
             api_key_env: None,
+            auth_provider: None,
             reasoning_effort: None,
             context_window: Some(128_000),
             bash_timeout_s: 30,

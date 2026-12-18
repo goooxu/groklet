@@ -132,6 +132,10 @@ pub struct FreehandEndpointConfig {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// Optional dynamic command credential provider (`[auth_provider.<name>]`), resolved only
+    /// from trusted user/system config layers; never serialized into session `config.json`.
+    #[serde(skip)]
+    pub auth_provider: Option<xai_grok_login::AuthProviderRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -158,7 +162,7 @@ fn default_bash_timeout_s() -> u64 {
 }
 
 impl FreehandEndpointConfig {
-    /// Resolve active bearer token at call time (never serialized back if read from env).
+    /// Resolve static bearer token synchronously (env/inline key; does not invoke `auth_provider`).
     pub fn resolve_bearer(&self) -> Option<String> {
         if let Some(ref key) = self.api_key
             && !key.trim().is_empty()
@@ -171,7 +175,7 @@ impl FreehandEndpointConfig {
         {
             return Some(val);
         }
-        if !self.is_custom_endpoint() {
+        if self.auth_provider.is_none() && !self.is_custom_endpoint() {
             for candidate in ["XAI_API_KEY", "OPENAI_API_KEY"] {
                 if let Ok(val) = std::env::var(candidate)
                     && !val.trim().is_empty()
@@ -181,6 +185,47 @@ impl FreehandEndpointConfig {
             }
         }
         None
+    }
+
+    /// Resolve active bearer token asynchronously, invoking `[auth_provider.<name>]`
+    /// (with TTL cache) when configured and no static `api_key`/`env_key` shadows it.
+    pub async fn resolve_bearer_async(&self) -> anyhow::Result<Option<String>> {
+        if let Some(static_key) = self.resolve_bearer() {
+            return Ok(Some(static_key));
+        }
+        if let Some(ref provider) = self.auth_provider {
+            match provider.ensure_fresh_token(None).await {
+                xai_grok_login::ProviderRefreshOutcome::Rotated(token) => return Ok(Some(token)),
+                xai_grok_login::ProviderRefreshOutcome::Unchanged => {
+                    if let Some(tok) = provider.cached_token() {
+                        return Ok(Some(tok));
+                    }
+                    anyhow::bail!(
+                        "auth_provider '{}' returned no cached token",
+                        provider.name
+                    );
+                }
+                xai_grok_login::ProviderRefreshOutcome::Unusable => {
+                    anyhow::bail!(
+                        "auth_provider '{}' is missing or unusable in trusted config",
+                        provider.name
+                    );
+                }
+                xai_grok_login::ProviderRefreshOutcome::MintFailed => {
+                    anyhow::bail!(
+                        "auth_provider '{}' command failed to mint a token",
+                        provider.name
+                    );
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// On HTTP 401, attempt a single re-mint via `[auth_provider.<name>]` (`GROK_AUTH_EXPIRED=1`).
+    pub async fn recover_rejected_bearer(&self, rejected: &str) -> Option<String> {
+        let provider = self.auth_provider.as_ref()?;
+        provider.recover_rejected_token(rejected).await
     }
 
     /// True for self-hosted / custom endpoints that may run keyless.
@@ -194,6 +239,7 @@ impl FreehandEndpointConfig {
     pub fn sanitized_for_disk(&self, cwd: &std::path::Path) -> Self {
         let mut copy = self.clone();
         copy.api_key = None;
+        copy.auth_provider = None;
         copy.workdir = Some(cwd.to_string_lossy().to_string());
         if copy.provider.is_empty() {
             copy.provider = default_provider();
@@ -240,6 +286,7 @@ pub fn resolve_endpoint_config(
         .to_string();
 
     let api_key = entry.own_credential();
+    let auth_provider = entry.effective_auth_provider().cloned();
     let api_key_env = entry.env_key.as_ref().and_then(|ek| {
         let names = ek.names();
         names
@@ -286,6 +333,7 @@ pub fn resolve_endpoint_config(
         auth: default_auth(),
         api_key,
         api_key_env,
+        auth_provider,
         reasoning_effort,
         context_window,
         bash_timeout_s: default_bash_timeout_s(),
