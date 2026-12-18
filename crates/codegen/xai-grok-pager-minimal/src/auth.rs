@@ -347,10 +347,7 @@ pub(super) fn render_auth(buf: &mut Buffer, area: Rect, theme: &Theme, hint: &Mi
                 area,
                 y,
                 bottom,
-                Line::from(Span::styled(
-                    "Signing in\u{2026} starting your session.",
-                    gray,
-                )),
+                Line::from(Span::styled("Starting your session\u{2026}", gray)),
             );
         }
     }

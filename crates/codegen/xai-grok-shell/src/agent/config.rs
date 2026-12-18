@@ -2829,11 +2829,14 @@ pub(crate) fn resolve_model_list(
     prefetched: Option<IndexMap<String, ModelEntry>>,
 ) -> IndexMap<String, ModelEntry> {
     let mut resolved: IndexMap<String, ModelEntry> = IndexMap::new();
-    if cfg.endpoints.has_custom_endpoint() {
+    let skip_builtin_defaults = cfg.endpoints.has_custom_endpoint()
+        || (!cfg.config_models.is_empty() && !crate::agent::auth_method::has_xai_api_key_env());
+    if skip_builtin_defaults {
         tracing::info!(
             models_base_url = ?cfg.endpoints.models_base_url,
             models_list_url = ?cfg.endpoints.models_list_url,
-            "custom models endpoint active, skipping built-in defaults",
+            config_model_count = cfg.config_models.len(),
+            "custom model endpoint(s) active without XAI_API_KEY; skipping built-in xAI defaults",
         );
     } else {
         let defaults = default_model_entries(&cfg.endpoints);

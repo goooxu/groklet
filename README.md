@@ -18,12 +18,12 @@
 
 ## Quick install (Linux x86_64)
 
-Download the single self-contained binary from GitHub Releases:
+Download the single 100% static binary (zero glibc dependency — works on Rocky/RHEL/CentOS, Ubuntu, Debian, Alpine) from GitHub Releases:
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/goooxu/prong/releases/latest/download/prong-x86_64-unknown-linux-gnu.tar.gz \
-  | tar -xz -C ~/.local/bin
+curl -fsSL https://github.com/goooxu/prong/releases/latest/download/prong-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz -C ~/.local/bin prong
 prong --version
 ```
 

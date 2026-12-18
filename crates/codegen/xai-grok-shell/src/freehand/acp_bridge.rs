@@ -562,6 +562,14 @@ pub(crate) async fn try_handle_ext_method(
         "x.ai/session/rename" => Some(handle_ext_session_rename(agent, args).await),
         "x.ai/session/delete" => Some(handle_ext_session_delete(agent, args).await),
         "x.ai/session/fork" => Some(handle_ext_session_fork(args).await),
+        "x.ai/commands/list" => Some(crate::extensions::to_raw_response(&json!({
+            "commands": [
+                {"name": "compact", "description": "Manually summarize older context (opt-in)"},
+                {"name": "context", "description": "Show context window usage and session stats"},
+                {"name": "session-info", "description": "Show FreeHand session details"},
+            ],
+            "tools": ["bash"],
+        }))),
         m if m.starts_with("x.ai/compact_conversation") => {
             Some(handle_ext_compact(agent, args).await)
         }

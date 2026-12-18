@@ -1101,6 +1101,28 @@ pub async fn run(
             return Err(f.error);
         }
     };
+    if connection.needs_login {
+        let _agent_guard =
+            crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
+        let _ = restore_terminal(
+            terminal,
+            writer_thread,
+            ReaderThread::detached(),
+            screen_mode,
+        );
+        crate::unified_log::flush_blocking().await;
+        anyhow::bail!(
+            "No API key or model endpoint configured.\n\n\
+             Configure a model in ~/.prong/config.toml (or $PRONG_HOME/config.toml), e.g.:\n\n\
+             \x20 [models]\n\
+             \x20 default = \"my-model\"\n\n\
+             \x20 [model.my-model]\n\
+             \x20 model = \"my-model\"\n\
+             \x20 base_url = \"https://api.example.com/v1\"\n\
+             \x20 env_key = \"OPENAI_API_KEY\"   # omit for keyless local endpoints\n\n\
+             Or export XAI_API_KEY before running `prong`."
+        );
+    }
     let agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
