@@ -204,7 +204,7 @@ mod tests {
 
     /// Each test creates its own legacy file in its own temp dir, so no state is shared.
     fn trust_file_in(dir: &Path) -> PathBuf {
-        let grok_dir = dir.join(".grok");
+        let grok_dir = dir.join(".groklet");
         std::fs::create_dir_all(&grok_dir).unwrap();
         grok_dir.join("trusted-hook-projects")
     }

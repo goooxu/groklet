@@ -4,15 +4,15 @@ use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
-    /// Run Grok without the interactive UI
+    /// Run Groklet without the interactive UI
     Agent(Box<AgentArgs>),
-    /// Show the configuration Grok discovers for this directory
+    /// Show the configuration Groklet discovers for this directory
     Inspect {
         /// Emit machine-readable JSON output.
         #[arg(long)]
         json: bool,
     },
-    /// Check terminal, clipboard, color, and input support without starting Grok
+    /// Check terminal, clipboard, color, and input support without starting Groklet
     Doctor(crate::doctor_cmd::DoctorArgs),
     /// List available models and exit
     Models,
@@ -27,7 +27,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show what the grok home (~/.grok) uses on disk
+    /// Show what the groklet home (~/.groklet) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),
 }
@@ -90,9 +90,9 @@ pub struct HeadlessArgs {
 }
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "grok",
+    name = "groklet",
     version = xai_grok_version::full_version(),
-    about = "Grok Build TUI",
+    about = "Groklet — lightweight pure-local AI coding agent",
     disable_version_flag = true,
     next_display_order = None,
     help_template = "\
@@ -372,7 +372,7 @@ pub struct PagerArgs {
     pub leader: bool,
     #[arg(skip)]
     pub no_leader: bool,
-    /// Initial prompt for the interactive session, e.g. `grok "fix the bug"`.
+    /// Initial prompt for the interactive session, e.g. `groklet "fix the bug"`.
     #[arg(
         value_name = "PROMPT",
         conflicts_with_all = &["single",
@@ -445,8 +445,8 @@ impl PagerArgs {
             .map(std::path::Path::new)
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .filter(|n| *n == "grok" || *n == "agent")
-            .unwrap_or("grok")
+            .filter(|n| *n == "groklet" || *n == "agent")
+            .unwrap_or("groklet")
             .to_owned();
         Self::parse_from(std::iter::once(bin_name).chain(std::env::args().skip(1)))
     }

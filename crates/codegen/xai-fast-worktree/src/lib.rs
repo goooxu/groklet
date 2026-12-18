@@ -524,14 +524,7 @@ pub mod db {
     }
 
     pub fn resolve_grok_home() -> Result<PathBuf> {
-        if let Ok(v) = std::env::var("GROK_HOME")
-            && !v.trim().is_empty()
-        {
-            return Ok(PathBuf::from(v));
-        }
-        Ok(xai_dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".grok"))
+        Ok(xai_dirs::resolve_grok_home().unwrap_or_else(xai_dirs::default_grok_home))
     }
 
     impl WorktreeDb {
