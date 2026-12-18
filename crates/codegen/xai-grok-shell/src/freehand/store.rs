@@ -264,8 +264,11 @@ pub fn own_prong_command() -> String {
     };
     let exe_canon = dunce::canonicalize(&exe).unwrap_or(exe);
     if exe_canon.file_name().and_then(|n| n.to_str()) == Some("prong")
-        && let Ok(found) = which::which("prong")
-        && dunce::canonicalize(&found).unwrap_or(found) == exe_canon
+        && let Some(path_var) = std::env::var_os("PATH")
+        && std::env::split_paths(&path_var).any(|dir| {
+            let cand = dir.join("prong");
+            cand.is_file() && dunce::canonicalize(&cand).unwrap_or(cand) == exe_canon
+        })
     {
         return "prong".to_string();
     }
