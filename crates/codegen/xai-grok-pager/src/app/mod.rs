@@ -1293,10 +1293,16 @@ fn print_exit_resume_hint(info: &ExitInfo, max_width: usize, w: &mut impl Write)
         let _ = writeln!(w);
     }
     let _ = writeln!(w, "Resume this session with:");
-    if info.minimal {
-        let _ = writeln!(w, "  grok --minimal --resume {}", info.session_id);
+    if xai_grok_shell::freehand::effective_session_mode_fast(None)
+        == xai_grok_shell::freehand::SessionMode::Freehand
+    {
+        let _ = writeln!(
+            w,
+            "  prong --session-mode freehand --resume {}",
+            info.session_id
+        );
     } else {
-        let _ = writeln!(w, "  grok --resume {}", info.session_id);
+        let _ = writeln!(w, "  prong --resume {}", info.session_id);
     }
 }
 /// Screen-mode relaunch failure fallback (same quit tail as plain resume).
@@ -2295,7 +2301,7 @@ mod tests {
         print_exit_resume_hint(&bare_exit_info("sess-abc", true), 80, &mut buf);
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "\nResume this session with:\n  grok --minimal --resume sess-abc\n"
+            "\nResume this session with:\n  prong --resume sess-abc\n"
         );
     }
     #[test]
