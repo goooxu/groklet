@@ -22,7 +22,7 @@ Download the single self-contained binary from GitHub Releases:
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/goooxu/groklet/releases/latest/download/prong-x86_64-unknown-linux-gnu.tar.gz \
+curl -fsSL https://github.com/goooxu/prong/releases/latest/download/prong-x86_64-unknown-linux-gnu.tar.gz \
   | tar -xz -C ~/.local/bin
 prong --version
 ```
