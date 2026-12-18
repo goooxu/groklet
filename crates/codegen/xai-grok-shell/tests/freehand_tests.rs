@@ -1,0 +1,436 @@
+//! Integration tests for FreeHand session management & upstream `microsoft/FreeHand`
+//! filesystem/schema compatibility (`--session-mode freehand`).
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::process::Command;
+use tempfile::TempDir;
+use xai_grok_shell::freehand::FreehandEndpointConfig;
+use xai_grok_shell::freehand::compaction::{
+    SUMMARY_PREFIX, assemble_compacted_items, prepare_compaction,
+};
+use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent};
+use xai_grok_shell::freehand::snapshots::WorkspaceSnapshots;
+use xai_grok_shell::freehand::store::{
+    TRASHED_AT_FILE, UserMessageRecord, append_user_message_record, atomic_write_json,
+    create_session_in, export_markdown, find_session_in, fork_session_in, list_sessions_in,
+    parse_transcript_items, purge_session_in, read_manifest, read_transcript_items,
+    restore_session_in, set_title, trash_session_in, try_lock_session,
+};
+
+fn sample_endpoint() -> FreehandEndpointConfig {
+    FreehandEndpointConfig {
+        provider: "openai-responses".to_string(),
+        model: "test-model".to_string(),
+        base_url: "http://127.0.0.1:8001/v1".to_string(),
+        workdir: None,
+        auth: "api_key".to_string(),
+        api_key: Some("secret-should-not-persist".to_string()),
+        api_key_env: None,
+        reasoning_effort: None,
+        context_window: Some(128_000),
+        bash_timeout_s: 30,
+        extra_headers: vec![],
+        extra: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn flat_store_asked_sort_and_upstream_config_schema() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let s1 = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-010000-aaaaaa"))
+        .unwrap();
+    let s2 = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-010001-bbbbbb"))
+        .unwrap();
+
+    // Verify upstream FreeHand config.json schema (`provider`, `api_base`, `workdir`, no secret key)
+    let cfg_text = fs::read_to_string(s1.join("config.json")).unwrap();
+    assert!(!cfg_text.contains("secret-should-not-persist"));
+    let cfg_json: Value = serde_json::from_str(&cfg_text).unwrap();
+    assert_eq!(cfg_json.get("provider").and_then(Value::as_str), Some("openai-responses"));
+    assert_eq!(cfg_json.get("api_base").and_then(Value::as_str), Some("http://127.0.0.1:8001/v1"));
+    assert_eq!(cfg_json.get("workdir").and_then(Value::as_str), Some(cwd.to_string_lossy().as_ref()));
+
+    // Verify upstream FreeHand session.json includes `project`
+    let manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(s1.join("session.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest_json.get("project").and_then(Value::as_str),
+        Some(cwd.to_string_lossy().as_ref())
+    );
+
+    // Sort must follow last user ask time (`asked`), not directory creation order
+    atomic_write_json(
+        &s2.join("messages.json"),
+        &vec![UserMessageRecord {
+            time: 100.0,
+            items: 0,
+            commit: None,
+            text: Some("older ask".into()),
+            extra: BTreeMap::new(),
+        }],
+    )
+    .unwrap();
+    atomic_write_json(
+        &s1.join("messages.json"),
+        &vec![UserMessageRecord {
+            time: 250.0,
+            items: 0,
+            commit: None,
+            text: Some("newer ask".into()),
+            extra: BTreeMap::new(),
+        }],
+    )
+    .unwrap();
+
+    let listed = list_sessions_in(&root, Some(&cwd), false, 10);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.first().unwrap().id, "20261218-010000-aaaaaa");
+    assert_eq!(listed.get(1).unwrap().id, "20261218-010001-bbbbbb");
+
+    set_title(&s1, "My Feature Branch").unwrap();
+    assert_eq!(
+        find_session_in(&root, "20261218-010000", Some(&cwd)).unwrap(),
+        s1
+    );
+    assert_eq!(
+        find_session_in(&root, "my feature branch", Some(&cwd)).unwrap(),
+        s1
+    );
+}
+
+#[test]
+fn upstream_freehand_session_bidirectional_compat() {
+    // Synthesize a session directory matching exact upstream `microsoft/FreeHand` output
+    let tmp = TempDir::new().unwrap();
+    let sessions_root = tmp.path().join("sessions");
+    let trash_root = tmp.path().join("trash");
+    let cwd = tmp.path().join("my-repo");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let sid = "20261217-153000-f1e2d3";
+    let dir = sessions_root.join(sid);
+    fs::create_dir_all(dir.join(".state")).unwrap();
+    fs::create_dir_all(dir.join("log").join("outputs")).unwrap();
+
+    fs::write(
+        dir.join("session.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": sid,
+            "cwd": cwd.to_string_lossy(),
+            "project": cwd.to_string_lossy(),
+            "created": "2026-12-17T15:30:00+0000",
+            "interactive": true,
+            "worktree": {"branch": "feat/x", "base": "main"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "provider": "openai-responses",
+            "model": "gpt-6.1-sol",
+            "api_base": "https://api.openai.com/v1",
+            "workdir": cwd.to_string_lossy(),
+            "auth": "auto",
+            "api_key_env": "OPENAI_API_KEY",
+            "reasoning_effort": "medium",
+            "context_window": 500000,
+            "progress_updates": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("transcript.json"),
+        serde_json::to_string_pretty(&json!({
+            "items": [
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "<context>env info</context>\nFix the parser bug"
+                    }]
+                },
+                {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "Fixed the parser bug."
+                    }]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::copy(
+        dir.join("transcript.json"),
+        dir.join(".state").join("transcript.last_good.json"),
+    )
+    .unwrap();
+    // Upstream messages.json records have {time, items, commit} without `text`
+    fs::write(
+        dir.join("messages.json"),
+        serde_json::to_string_pretty(&json!([
+            {"time": 1766000000.5, "items": 0, "commit": "deadbeef"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".state").join("meta.json"),
+        serde_json::to_string_pretty(&json!({
+            "turn": 1,
+            "t0": 1766000000.0,
+            "status": "idle",
+            "model_calls": 1,
+            "input_tokens": 500,
+            "output_tokens": 42,
+            "cost_usd": 0.01,
+            "last_context_tokens": 542,
+            "transcript_edits": 0,
+            "transcript_sha": "",
+            "version": "0.9.0",
+            "custom_upstream_flag": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Upstream snapshots.json is a bare JSON array
+    fs::write(
+        dir.join("snapshots.json"),
+        serde_json::to_string_pretty(&json!([
+            {"commit": "deadbeef", "end": "cafebabe", "label": "Fix the parser bug", "time": 1766000000.2, "owner": sid}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 1. Listing reads upstream session & strips `<context>` from derived title
+    let listed = list_sessions_in(&sessions_root, Some(&cwd), false, 10);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.first().unwrap().id, sid);
+    assert_eq!(listed.first().unwrap().title, "Fix the parser bug");
+    assert_eq!(listed.first().unwrap().turns, 1);
+
+    // 2. set_title preserves upstream extra `worktree` field losslessly
+    set_title(&dir, "Parser fix").unwrap();
+    let updated_manifest = read_manifest(&dir).unwrap();
+    assert_eq!(updated_manifest.title.as_deref(), Some("Parser fix"));
+    assert!(updated_manifest.extra.contains_key("worktree"));
+
+    // 3. Export & fork work seamlessly on upstream session
+    let md = export_markdown(&dir).unwrap();
+    assert!(md.contains("Fix the parser bug"));
+    assert!(!md.contains("<context>"));
+
+    let forked = fork_session_in(&sessions_root, &dir, Some("20261217-153100-branch"), None).unwrap();
+    assert_eq!(read_transcript_items(&forked).unwrap().len(), 2);
+
+    // 4. Trash & restore work cleanly
+    let trashed = trash_session_in(&sessions_root, &trash_root, sid).unwrap();
+    assert!(trashed.join(TRASHED_AT_FILE).exists());
+    let restored = restore_session_in(&sessions_root, &trash_root, sid).unwrap();
+    assert!(restored.exists());
+}
+
+#[test]
+fn session_lock_blocks_trash_and_restore_purge_work() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let trash = tmp.path().join("trash");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let dir = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-020000-abcdef"))
+        .unwrap();
+
+    {
+        let _lock = try_lock_session(&dir).unwrap();
+        let err = trash_session_in(&root, &trash, "20261218-020000").unwrap_err();
+        assert!(err.to_string().contains("currently busy"));
+    }
+
+    let trashed = trash_session_in(&root, &trash, "20261218-020000").unwrap();
+    assert!(!dir.exists());
+    assert!(trashed.join(TRASHED_AT_FILE).exists());
+
+    let restored = restore_session_in(&root, &trash, "20261218-020000").unwrap();
+    assert!(restored.exists());
+    assert!(!restored.join(TRASHED_AT_FILE).exists());
+
+    let purged = purge_session_in(&root, &trash, "20261218-020000").unwrap();
+    assert_eq!(purged, "20261218-020000-abcdef");
+    assert!(!restored.exists());
+}
+
+#[test]
+fn fork_with_rewind_and_markdown_export() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let src = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-030000-111111"))
+        .unwrap();
+    let items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "first question"}]}),
+        json!({"role": "assistant", "content": "first answer"}),
+        json!({"role": "user", "content": [{"type": "input_text", "text": "second question"}]}),
+        json!({"role": "assistant", "content": "second answer"}),
+    ];
+    atomic_write_json(&src.join("transcript.json"), &json!({ "items": items })).unwrap();
+    append_user_message_record(&src, "first question", 0, None).unwrap();
+    append_user_message_record(&src, "second question", 2, None).unwrap();
+
+    let forked = fork_session_in(&root, &src, Some("20261218-030001-222222"), Some(1)).unwrap();
+    let forked_items = read_transcript_items(&forked).unwrap();
+    assert_eq!(forked_items.len(), 2);
+
+    let prompt = fs::read_to_string(forked.join("prompt.md")).unwrap();
+    assert!(prompt.contains("20261218-030001-222222"));
+    assert!(!prompt.contains("20261218-030000-111111"));
+
+    let md = export_markdown(&forked).unwrap();
+    assert!(md.contains("first question"));
+    assert!(md.contains("first answer"));
+    assert!(!md.contains("second question"));
+}
+
+#[test]
+fn external_git_snapshots_upstream_bare_array_checkpoint_finish_and_rewind() {
+    let has_git = Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_git {
+        return;
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let workdir = tmp.path().join("workspace");
+    let session_dir = tmp.path().join("20261218-050000-snap01");
+    let store_root = tmp.path().join("snapshots");
+    fs::create_dir_all(&workdir).unwrap();
+    fs::create_dir_all(&session_dir).unwrap();
+
+    fs::write(workdir.join("app.txt"), "initial\n").unwrap();
+
+    let snaps = WorkspaceSnapshots::with_store_root(&session_dir, &workdir, &store_root);
+    let cp = snaps.checkpoint("edit app.txt").unwrap().expect("checkpoint created");
+    assert!(!cp.commit.is_empty());
+    assert_eq!(cp.owner, "20261218-050000-snap01");
+
+    fs::write(workdir.join("app.txt"), "corrupted\n").unwrap();
+    fs::write(workdir.join("new_artifact.txt"), "unwanted\n").unwrap();
+
+    let end_sha = snaps.finish(&cp.commit).unwrap().expect("end commit");
+    assert!(!end_sha.is_empty());
+
+    // Verify snapshots.json is a bare JSON array matching upstream FreeHand schema
+    let raw_idx: Value =
+        serde_json::from_str(&fs::read_to_string(session_dir.join("snapshots.json")).unwrap())
+            .unwrap();
+    assert!(raw_idx.is_array());
+    assert_eq!(
+        raw_idx.as_array().unwrap().first().unwrap().get("end").and_then(Value::as_str),
+        Some(end_sha.as_str())
+    );
+
+    let summary = snaps.rewind_to(Some(1)).unwrap();
+    assert_eq!(summary.restored_files, 1);
+    assert_eq!(summary.removed_files, 1);
+    assert_eq!(fs::read_to_string(workdir.join("app.txt")).unwrap(), "initial\n");
+    assert!(!workdir.join("new_artifact.txt").exists());
+    // Must NEVER touch or create `.git` inside the user's workspace!
+    assert!(!workdir.join(".git").exists());
+}
+
+#[test]
+fn mid_turn_transcript_self_edit_preserves_tail_and_last_good() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    let cwd = tmp.path().join("proj");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let dir = create_session_in(&root, &cwd, &sample_endpoint(), true, Some("20261218-040000-abcdef"))
+        .unwrap();
+    let mut agent = FreehandAgent::open(dir.clone(), sample_endpoint()).unwrap();
+    agent.items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "msg 1"}]}),
+        json!({"role": "assistant", "content": "reply 1"}),
+    ];
+    agent.save_transcript(true).unwrap();
+
+    agent.items.push(json!({
+        "type": "function_call_output",
+        "call_id": "call_bash_1",
+        "output": "edited ok"
+    }));
+
+    atomic_write_json(
+        &dir.join("transcript.json"),
+        &json!({ "items": [{"role": "user", "content": [{"type": "input_text", "text": "condensed"}]}] }),
+    )
+    .unwrap();
+
+    let mut notes = Vec::new();
+    agent.load_transcript_if_edited("mid-turn", &mut |ev| {
+        if let FreehandEvent::HarnessNote(n) = ev {
+            notes.push(n);
+        }
+    });
+
+    assert_eq!(agent.meta.transcript_edits, 1);
+    assert_eq!(agent.items.len(), 2);
+    assert_eq!(
+        agent.items.get(1).and_then(|v| v.get("call_id")).and_then(|v| v.as_str()),
+        Some("call_bash_1")
+    );
+    assert!(notes.first().unwrap().contains("2 -> 1 items"));
+
+    let good = parse_transcript_items(&fs::read_to_string(agent.last_good_path()).unwrap()).unwrap();
+    assert_eq!(good.len(), 2);
+
+    fs::write(dir.join("transcript.json"), "{ invalid json").unwrap();
+    let mut err_notes = Vec::new();
+    agent.load_transcript_if_edited("between turns", &mut |ev| {
+        if let FreehandEvent::HarnessNote(n) = ev {
+            err_notes.push(n);
+        }
+    });
+    assert_eq!(agent.items.len(), 2);
+    assert!(err_notes.first().unwrap().contains("could not be loaded"));
+}
+
+#[test]
+fn compaction_never_splits_tool_call_pair() {
+    let items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "run ls"}]}),
+        json!({"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}),
+        json!({"type": "function_call_output", "call_id": "c1", "output": "README.md\n"}),
+        json!({"role": "assistant", "content": "found README.md"}),
+        json!({"role": "user", "content": [{"type": "input_text", "text": "next step"}]}),
+        json!({"role": "assistant", "content": "done"}),
+    ];
+    let plan = prepare_compaction(&items, 10).expect("clean cut point found");
+    assert_eq!(plan.cut, 4);
+    let assembled = assemble_compacted_items("## Goal\nTest", &plan.kept_recent);
+    assert_eq!(assembled.len(), 3);
+    let first_text = assembled
+        .first()
+        .and_then(|v| v.get("content"))
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("text"))
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert!(first_text.starts_with(SUMMARY_PREFIX));
+}

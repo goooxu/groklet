@@ -116,6 +116,9 @@ pub struct PagerArgs {
     /// Working directory.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
+    /// Session management mode: `default` (Groklet JSONL) or `freehand` (model-editable transcript.json + snapshots.git).
+    #[arg(long = "session-mode", value_enum, global = true)]
+    pub session_mode: Option<xai_grok_shell::freehand::SessionMode>,
     #[arg(skip)]
     pub leader_socket: Option<PathBuf>,
     /// Enable debug logging.
@@ -564,6 +567,27 @@ impl PagerArgs {
         let Some(target) = self.session_to_resume().map(str::to_owned) else {
             return Ok(());
         };
+        if xai_grok_shell::freehand::effective_session_mode_fast(self.session_mode)
+            == xai_grok_shell::freehand::SessionMode::Freehand
+        {
+            if let Ok(dir) = xai_grok_shell::freehand::store::find_session(
+                &target,
+                cwd.map(std::path::Path::new),
+            ) && let Some(id) = dir.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+            {
+                self.resume_target_pinned = true;
+                if self
+                    .resume_session
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    self.resume_session = Some(id);
+                } else if self.load_session.as_deref().is_some_and(|s| !s.is_empty()) {
+                    self.load_session = Some(id);
+                }
+            }
+            return Ok(());
+        }
         use crate::app::session_title_resolve::{PinnedResumeTarget, presandbox_resume_target};
         let pinned = presandbox_resume_target(&target, cwd, self.local_resume_selection())?;
         self.resume_target_pinned = true;

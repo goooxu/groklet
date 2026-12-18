@@ -1,0 +1,879 @@
+//! FreeHand-compatible flat on-disk session store.
+//!
+//! Layout under `$FREEHAND_HOME/sessions/<YYYYMMDD-HHMMSS-6hex>/` (default `~/.freehand/sessions/`):
+//! - `session.json`                     — `{ id, cwd, project, created, interactive, title }`
+//! - `config.json`                      — `{ provider, model, api_base, workdir, auth, api_key_env, ... }`
+//! - `prompt.md`                        — rendered minimal FreeHand system prompt
+//! - `transcript.json`                  — `{"items": [...]}` editable by the model
+//! - `messages.json`                    — `[{ time, items, commit, text }]` (drives `asked` sort & rewind)
+//! - `snapshots.json`                   — `[{ commit, end, label, time, owner }]` (upstream bare array)
+//! - `log/journal.jsonl`                — append-only structured event journal
+//! - `log/outputs/`                     — full tool output spill files
+//! - `.state/meta.json`                 — upstream-compatible turn/token/hash metadata
+//! - `.state/transcript.last_good.json` — last API-accepted transcript for rollback
+//! - `.state/session.lock`              — exclusive `fs2` lock held during turns & trash
+
+use crate::freehand::{
+    FreehandEndpointConfig, freehand_sessions_root, freehand_trash_root,
+};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub const TRASHED_AT_FILE: &str = ".trashed-at";
+
+/// Minimal ~200-word Bitter-Lesson system prompt ported from microsoft/FreeHand.
+pub const FREEHAND_PROMPT_TEMPLATE: &str = r#"You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+
+Tool: bash.
+
+Your editable context is stored in {transcript_path}. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.
+
+After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where."#;
+
+pub const INTERACTIVE_NOTE: &str = "\n\nThis is an interactive session with a person. A reply without a tool call ends your turn and is shown to them; their next message continues the session.\n";
+
+/// Upstream-compatible `session.json` manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionManifest {
+    pub id: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub created: String,
+    #[serde(default)]
+    pub interactive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Preserve any extra upstream fields (e.g. `worktree`) losslessly on rewrite.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Upstream-compatible `.state/meta.json` counters & hashes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMeta {
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub t0: f64,
+    #[serde(default = "default_status_idle")]
+    pub status: String,
+    #[serde(default)]
+    pub finish_summary: Option<String>,
+    #[serde(default)]
+    pub model_calls: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub last_context_tokens: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub bash_calls: u64,
+    #[serde(default)]
+    pub transcript_sha: String,
+    #[serde(default)]
+    pub transcript_edit_pending: bool,
+    #[serde(default)]
+    pub transcript_edits: u64,
+    #[serde(default)]
+    pub elapsed_s: f64,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub session_id: String,
+    /// Preserve any additional upstream FreeHand `meta.json` keys losslessly.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn default_status_idle() -> String {
+    "idle".to_string()
+}
+
+impl Default for SessionMeta {
+    fn default() -> Self {
+        Self {
+            turn: 0,
+            t0: Utc::now().timestamp_millis() as f64 / 1000.0,
+            status: default_status_idle(),
+            finish_summary: None,
+            model_calls: 0,
+            input_tokens: 0,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            output_tokens: 0,
+            reasoning_tokens: 0,
+            total_tokens: 0,
+            cost_usd: 0.0,
+            last_context_tokens: 0,
+            tool_calls: 0,
+            bash_calls: 0,
+            transcript_sha: String::new(),
+            transcript_edit_pending: false,
+            transcript_edits: 0,
+            elapsed_s: 0.0,
+            version: xai_grok_version::VERSION.to_string(),
+            session_id: Uuid::new_v4().simple().to_string(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Upstream-compatible `messages.json` entry (`time`, `items`, `commit`, optional `text`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserMessageRecord {
+    pub time: f64,
+    #[serde(default)]
+    pub items: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub id: String,
+    pub path: PathBuf,
+    pub cwd: String,
+    pub created: String,
+    pub updated_ts: f64,
+    pub asked_ts: f64,
+    pub turns: u64,
+    pub has_messages: bool,
+    pub interactive: bool,
+    pub title: String,
+    pub explicit_title: bool,
+}
+
+/// Exclusive process-level lock guard on `<session>/.state/session.lock`.
+pub struct SessionLockGuard {
+    file: File,
+}
+
+impl Drop for SessionLockGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// Compute lowercase hex SHA-256 of raw bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// Atomically write bytes via sibling temp file + `sync_all` + `rename`.
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> Result<()> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed writing temp file {}", tmp_path.display()));
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed renaming into {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Atomically serialize JSON with pretty formatting and return the exact written bytes.
+pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_write_bytes(path, &bytes)?;
+    Ok(bytes)
+}
+
+/// Acquire a non-blocking exclusive lock on `<session>/.state/session.lock`.
+/// Fails immediately if another process is actively running a turn or trashing this session.
+pub fn try_lock_session(session_dir: &Path) -> Result<SessionLockGuard> {
+    let state_dir = session_dir.join(".state");
+    fs::create_dir_all(&state_dir)?;
+    let lock_path = state_dir.join("session.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("failed opening session lock {}", lock_path.display()))?;
+    file.try_lock_exclusive().map_err(|_| {
+        anyhow::anyhow!(
+            "Session '{}' is currently busy in another process (locked at {})",
+            session_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown"),
+            lock_path.display()
+        )
+    })?;
+    Ok(SessionLockGuard { file })
+}
+
+/// Render the FreeHand system prompt bound to `session_dir/transcript.json`.
+pub fn render_prompt(session_dir: &Path, interactive: bool) -> String {
+    let transcript_path = session_dir.join("transcript.json");
+    let mut prompt = FREEHAND_PROMPT_TEMPLATE.replace(
+        "{transcript_path}",
+        &transcript_path.to_string_lossy(),
+    );
+    if interactive {
+        prompt.push_str(INTERACTIVE_NOTE);
+    } else {
+        prompt.push('\n');
+    }
+    prompt
+}
+
+/// Create a new flat FreeHand session directory under `root`.
+pub fn create_session_in(
+    root: &Path,
+    cwd: &Path,
+    endpoint: &FreehandEndpointConfig,
+    interactive: bool,
+    explicit_id: Option<&str>,
+) -> Result<PathBuf> {
+    let sid = match explicit_id {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => {
+            let ts = Utc::now().format("%Y%m%d-%H%M%S");
+            let hex = Uuid::new_v4().simple().to_string();
+            let short = hex.get(..6).unwrap_or(&hex);
+            format!("{ts}-{short}")
+        }
+    };
+    let dir = root.join(&sid);
+    if dir.exists() {
+        bail!("FreeHand session '{}' already exists at {}", sid, dir.display());
+    }
+    fs::create_dir_all(dir.join(".state"))?;
+    fs::create_dir_all(dir.join("log").join("outputs"))?;
+
+    let cwd_str = cwd.to_string_lossy().to_string();
+    let prompt = render_prompt(&dir, interactive);
+    atomic_write_bytes(&dir.join("prompt.md"), prompt.as_bytes())?;
+    atomic_write_json(&dir.join("config.json"), &endpoint.sanitized_for_disk(cwd))?;
+
+    let manifest = SessionManifest {
+        id: sid,
+        cwd: cwd_str.clone(),
+        project: Some(cwd_str),
+        created: Utc::now().format("%Y-%m-%dT%H:%M:%S+0000").to_string(),
+        interactive,
+        title: None,
+        extra: BTreeMap::new(),
+    };
+    atomic_write_json(&dir.join("session.json"), &manifest)?;
+
+    let empty_transcript = serde_json::json!({ "items": [] });
+    let raw = atomic_write_json(&dir.join("transcript.json"), &empty_transcript)?;
+    atomic_write_bytes(&dir.join(".state").join("transcript.last_good.json"), &raw)?;
+
+    let mut meta = SessionMeta::default();
+    meta.transcript_sha = sha256_hex(&raw);
+    atomic_write_json(&dir.join(".state").join("meta.json"), &meta)?;
+
+    Ok(dir)
+}
+
+/// Convenience wrapper using `$FREEHAND_HOME/sessions` (default `~/.freehand/sessions`).
+pub fn create_session(
+    cwd: &Path,
+    endpoint: &FreehandEndpointConfig,
+    interactive: bool,
+    explicit_id: Option<&str>,
+) -> Result<PathBuf> {
+    create_session_in(&freehand_sessions_root(), cwd, endpoint, interactive, explicit_id)
+}
+
+/// Read `transcript.json`, supporting both `{"items": [...]}` and a bare JSON array `[...]`.
+pub fn read_transcript_items(session_dir: &Path) -> Result<Vec<Value>> {
+    let path = session_dir.join("transcript.json");
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("failed reading {}", path.display()))?;
+    parse_transcript_items(&raw)
+}
+
+/// Parse transcript JSON text accepting either `{"items": [...]}` or `[...]`.
+pub fn parse_transcript_items(raw: &str) -> Result<Vec<Value>> {
+    let parsed: Value = serde_json::from_str(raw)?;
+    let arr = match parsed {
+        Value::Object(mut map) => map
+            .remove("items")
+            .and_then(|v| match v {
+                Value::Array(items) => Some(items),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("expected {{\"items\": [{{...}}, ...]}}"))?,
+        Value::Array(items) => items,
+        _ => bail!("expected {{\"items\": [{{...}}, ...]}}"),
+    };
+    if !arr.iter().all(Value::is_object) {
+        bail!("every transcript item must be a JSON object");
+    }
+    Ok(arr)
+}
+
+pub fn read_manifest(session_dir: &Path) -> Result<SessionManifest> {
+    let text = fs::read_to_string(session_dir.join("session.json"))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub fn read_meta(session_dir: &Path) -> SessionMeta {
+    fs::read_to_string(session_dir.join(".state").join("meta.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn read_messages(session_dir: &Path) -> Vec<UserMessageRecord> {
+    fs::read_to_string(session_dir.join("messages.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Append a user message record matching upstream FreeHand's `messages.json` schema.
+pub fn append_user_message_record(
+    session_dir: &Path,
+    text: &str,
+    items_before: usize,
+    commit: Option<String>,
+) -> Result<usize> {
+    let mut records = read_messages(session_dir);
+    let now = Utc::now().timestamp_millis() as f64 / 1000.0;
+    records.push(UserMessageRecord {
+        time: now,
+        items: items_before,
+        commit,
+        text: Some(text.to_string()),
+        extra: BTreeMap::new(),
+    });
+    atomic_write_json(&session_dir.join("messages.json"), &records)?;
+    Ok(records.len())
+}
+
+pub fn append_journal_event(session_dir: &Path, event: &Value) -> Result<()> {
+    let log_dir = session_dir.join("log");
+    fs::create_dir_all(&log_dir)?;
+    let path = log_dir.join("journal.jsonl");
+    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    let line = serde_json::to_string(event)?;
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+
+pub fn set_title(session_dir: &Path, title: &str) -> Result<()> {
+    let clean: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(100)
+        .collect();
+    if clean.is_empty() {
+        bail!("session title must not be empty");
+    }
+    let mut manifest = read_manifest(session_dir)?;
+    manifest.title = Some(clean);
+    atomic_write_json(&session_dir.join("session.json"), &manifest)?;
+    Ok(())
+}
+
+fn clip_title(line: &str, limit: usize) -> String {
+    let trimmed = line.trim();
+    if trimmed.chars().count() <= limit {
+        return trimmed.to_string();
+    }
+    let mut cut: String = trimmed.chars().take(limit.saturating_sub(1)).collect();
+    if let Some(pos) = cut.rfind(' ')
+        && pos > cut.len() / 2
+    {
+        cut.truncate(pos);
+    }
+    let trimmed_cut = cut.trim_end_matches([' ', ',', ';', ':', '-']);
+    format!("{trimmed_cut}…")
+}
+
+fn first_user_text(session_dir: &Path) -> String {
+    let msgs = read_messages(session_dir);
+    if let Some(first) = msgs.first()
+        && let Some(ref txt) = first.text
+        && let Some(line) = txt.lines().find(|l| !l.trim().is_empty())
+    {
+        return clip_title(line, 80);
+    }
+    // Upstream FreeHand strips leading `<context>...</context>` block before taking first user line.
+    let items = read_transcript_items(session_dir).unwrap_or_default();
+    for item in items {
+        if item.get("role").and_then(Value::as_str) == Some("user") {
+            let raw = extract_item_text(&item);
+            let stripped = raw.rsplit("</context>").next().unwrap_or(&raw).trim();
+            if let Some(line) = stripped.lines().find(|l| !l.trim().is_empty()) {
+                return clip_title(line, 80);
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn extract_item_text(item: &Value) -> String {
+    match item.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => {
+            let mut out = String::new();
+            for p in parts {
+                if let Some(t) = p.get("text").and_then(Value::as_str) {
+                    out.push_str(t);
+                }
+            }
+            out
+        }
+        _ => String::new(),
+    }
+}
+
+fn mtime_secs(path: &Path) -> f64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn session_summary(session_dir: &Path) -> Option<SessionSummary> {
+    let manifest = read_manifest(session_dir).ok()?;
+    let meta = read_meta(session_dir);
+    let messages = read_messages(session_dir);
+    let meta_path = session_dir.join(".state").join("meta.json");
+    let updated_ts = if meta_path.exists() {
+        mtime_secs(&meta_path)
+    } else {
+        mtime_secs(&session_dir.join("session.json"))
+    };
+    let asked_ts = messages
+        .last()
+        .map(|m| m.time)
+        .filter(|t| *t > 0.0)
+        .unwrap_or(updated_ts);
+    let explicit_title = manifest
+        .title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    let title = manifest
+        .title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| first_user_text(session_dir));
+
+    Some(SessionSummary {
+        id: manifest.id,
+        path: session_dir.to_path_buf(),
+        cwd: manifest.cwd,
+        created: manifest.created,
+        updated_ts,
+        asked_ts,
+        turns: meta.turn,
+        has_messages: !messages.is_empty(),
+        interactive: manifest.interactive,
+        title,
+        explicit_title,
+    })
+}
+
+/// List FreeHand sessions under `root`, sorted descending by `asked_ts` (last user message time).
+pub fn list_sessions_in(
+    root: &Path,
+    cwd_filter: Option<&Path>,
+    include_empty: bool,
+    limit: usize,
+) -> Vec<SessionSummary> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let cwd_norm = cwd_filter.map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    let mut sessions: Vec<SessionSummary> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir() && e.path().join("session.json").exists())
+        .filter_map(|e| session_summary(&e.path()))
+        .filter(|s| include_empty || s.turns > 0 || s.has_messages)
+        .filter(|s| match &cwd_norm {
+            None => true,
+            Some(target) => {
+                let scwd = PathBuf::from(&s.cwd);
+                let snorm = dunce::canonicalize(&scwd).unwrap_or(scwd);
+                snorm == *target
+            }
+        })
+        .collect();
+    sessions.sort_by(|a, b| {
+        b.asked_ts
+            .partial_cmp(&a.asked_ts)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    if limit > 0 && sessions.len() > limit {
+        sessions.truncate(limit);
+    }
+    sessions
+}
+
+pub fn list_sessions(cwd_filter: Option<&Path>, limit: usize) -> Vec<SessionSummary> {
+    list_sessions_in(&freehand_sessions_root(), cwd_filter, false, limit)
+}
+
+/// Resolve a FreeHand session by exact ID, unique ID prefix, or case-insensitive title match.
+pub fn find_session_in(root: &Path, query: &str, cwd_hint: Option<&Path>) -> Result<PathBuf> {
+    let q = query.trim();
+    if q.is_empty() {
+        bail!("session identifier must not be empty");
+    }
+    let exact = root.join(q);
+    if exact.is_dir() && exact.join("session.json").exists() {
+        return Ok(exact);
+    }
+
+    let all = list_sessions_in(root, None, true, 0);
+
+    // Unique ID prefix match
+    let prefix_matches: Vec<&SessionSummary> =
+        all.iter().filter(|s| s.id.starts_with(q)).collect();
+    if prefix_matches.len() == 1
+        && let Some(found) = prefix_matches.first()
+    {
+        return Ok(found.path.clone());
+    }
+    if prefix_matches.len() > 1 {
+        let ids: Vec<&str> = prefix_matches.iter().take(5).map(|s| s.id.as_str()).collect();
+        bail!("ambiguous session prefix '{}': matches {}", q, ids.join(", "));
+    }
+
+    // Case-insensitive title match (preferring cwd matches and explicit titles)
+    let q_lower = q.to_ascii_lowercase();
+    let cwd_norm = cwd_hint.map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    let mut title_matches: Vec<&SessionSummary> = all
+        .iter()
+        .filter(|s| s.title.to_ascii_lowercase() == q_lower)
+        .collect();
+    if let Some(target) = &cwd_norm {
+        let in_cwd: Vec<&SessionSummary> = title_matches
+            .iter()
+            .copied()
+            .filter(|s| {
+                let p = PathBuf::from(&s.cwd);
+                dunce::canonicalize(&p).unwrap_or(p) == *target
+            })
+            .collect();
+        if !in_cwd.is_empty() {
+            title_matches = in_cwd;
+        }
+    }
+    if title_matches.len() == 1
+        && let Some(found) = title_matches.first()
+    {
+        return Ok(found.path.clone());
+    }
+    if title_matches.len() > 1 {
+        let renamed: Vec<&SessionSummary> = title_matches
+            .iter()
+            .copied()
+            .filter(|s| s.explicit_title)
+            .collect();
+        if renamed.len() == 1
+            && let Some(found) = renamed.first()
+        {
+            return Ok(found.path.clone());
+        }
+        bail!("ambiguous session title '{}' ({} matches)", q, title_matches.len());
+    }
+
+    bail!("FreeHand session '{}' not found", q)
+}
+
+pub fn find_session(query: &str, cwd_hint: Option<&Path>) -> Result<PathBuf> {
+    find_session_in(&freehand_sessions_root(), query, cwd_hint)
+}
+
+/// Fork a FreeHand session into a new flat directory (`… (branch)`), optionally rewinding
+/// to the first `rewind_users` user messages. Compatible with upstream FreeHand sessions.
+pub fn fork_session_in(
+    root: &Path,
+    src_dir: &Path,
+    explicit_id: Option<&str>,
+    rewind_users: Option<usize>,
+) -> Result<PathBuf> {
+    let src_manifest = read_manifest(src_dir)?;
+    let src_endpoint: FreehandEndpointConfig =
+        serde_json::from_str(&fs::read_to_string(src_dir.join("config.json"))?)?;
+    let new_dir = create_session_in(
+        root,
+        Path::new(&src_manifest.cwd),
+        &src_endpoint,
+        src_manifest.interactive,
+        explicit_id,
+    )?;
+
+    for fname in ["config.json", "snapshots.json"] {
+        let src_file = src_dir.join(fname);
+        if src_file.is_file() {
+            fs::copy(&src_file, new_dir.join(fname))?;
+        }
+    }
+    // Re-render prompt.md so `{transcript_path}` points to the NEW forked session!
+    let new_prompt = render_prompt(&new_dir, src_manifest.interactive);
+    atomic_write_bytes(&new_dir.join("prompt.md"), new_prompt.as_bytes())?;
+
+    let src_journal = src_dir.join("log").join("journal.jsonl");
+    if src_journal.is_file() {
+        fs::copy(&src_journal, new_dir.join("log").join("journal.jsonl"))?;
+    }
+
+    let mut items = read_transcript_items(src_dir).unwrap_or_default();
+    let mut messages = read_messages(src_dir);
+    let mut meta = read_meta(src_dir);
+
+    if let Some(keep_users) = rewind_users {
+        items = truncate_items_to_user_count(&items, keep_users);
+        messages.truncate(keep_users);
+        append_journal_event(
+            &new_dir,
+            &serde_json::json!({
+                "ts": Utc::now().timestamp_millis() as f64 / 1000.0,
+                "turn": meta.turn,
+                "kind": "rewind",
+                "users": keep_users,
+            }),
+        )?;
+    }
+
+    atomic_write_json(&new_dir.join("messages.json"), &messages)?;
+    let raw = atomic_write_json(
+        &new_dir.join("transcript.json"),
+        &serde_json::json!({ "items": items }),
+    )?;
+    atomic_write_bytes(&new_dir.join(".state").join("transcript.last_good.json"), &raw)?;
+
+    meta.status = "idle".to_string();
+    meta.finish_summary = None;
+    meta.transcript_sha = sha256_hex(&raw);
+    meta.transcript_edit_pending = false;
+    atomic_write_json(&new_dir.join(".state").join("meta.json"), &meta)?;
+
+    let base_title = src_manifest
+        .title
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| {
+            let first = first_user_text(src_dir);
+            if first.is_empty() { None } else { Some(first) }
+        })
+        .unwrap_or_else(|| "Untitled".to_string());
+    let branch_title = if base_title.ends_with("(branch)") {
+        base_title
+    } else {
+        format!("{base_title} (branch)")
+    };
+    let _ = set_title(&new_dir, &branch_title);
+
+    Ok(new_dir)
+}
+
+/// Keep transcript items strictly before the `(keep_users + 1)`-th genuine user message.
+pub fn truncate_items_to_user_count(items: &[Value], keep_users: usize) -> Vec<Value> {
+    let mut seen = 0usize;
+    let mut out = Vec::new();
+    for item in items {
+        if is_real_user_message(item) {
+            if seen >= keep_users {
+                break;
+            }
+            seen += 1;
+        }
+        out.push(item.clone());
+    }
+    out
+}
+
+pub fn is_real_user_message(item: &Value) -> bool {
+    if item.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    let text = extract_item_text(item);
+    !text.starts_with("[harness]") && !text.starts_with(crate::freehand::compaction::SUMMARY_PREFIX)
+}
+
+/// Soft-delete a FreeHand session by acquiring non-blocking `.state/session.lock`
+/// and moving it into `$FREEHAND_HOME/trash/<id>/` with a `.trashed-at` marker.
+pub fn trash_session_in(sessions_root: &Path, trash_root: &Path, query: &str) -> Result<PathBuf> {
+    let session_dir = find_session_in(sessions_root, query, None)?;
+    let _guard = try_lock_session(&session_dir)?;
+
+    fs::create_dir_all(trash_root)?;
+    let base_name = session_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("invalid session dir name"))?
+        .to_string();
+    let mut dst = trash_root.join(&base_name);
+    if dst.exists() {
+        let suffix = Uuid::new_v4().simple().to_string();
+        let short = suffix.get(..6).unwrap_or(&suffix);
+        dst = trash_root.join(format!("{base_name}-{short}"));
+    }
+    fs::rename(&session_dir, &dst).with_context(|| {
+        format!(
+            "failed moving session {} to trash {}",
+            session_dir.display(),
+            dst.display()
+        )
+    })?;
+    let _ = fs::write(dst.join(TRASHED_AT_FILE), Utc::now().to_rfc3339());
+    Ok(dst)
+}
+
+pub fn trash_session(query: &str) -> Result<PathBuf> {
+    trash_session_in(&freehand_sessions_root(), &freehand_trash_root(), query)
+}
+
+/// Restore a previously soft-deleted session from `$FREEHAND_HOME/trash/` back to `sessions/`.
+pub fn restore_session_in(sessions_root: &Path, trash_root: &Path, id: &str) -> Result<PathBuf> {
+    let src = find_session_in(trash_root, id, None)?;
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("invalid trashed session dir"))?;
+    fs::create_dir_all(sessions_root)?;
+    let dst = sessions_root.join(name);
+    if dst.exists() {
+        bail!("cannot restore '{}': destination {} already exists", name, dst.display());
+    }
+    let _ = fs::remove_file(src.join(TRASHED_AT_FILE));
+    fs::rename(&src, &dst)?;
+    Ok(dst)
+}
+
+pub fn restore_session(id: &str) -> Result<PathBuf> {
+    restore_session_in(&freehand_sessions_root(), &freehand_trash_root(), id)
+}
+
+/// Permanently purge a session from `sessions/` or `trash/`.
+pub fn purge_session_in(sessions_root: &Path, trash_root: &Path, query: &str) -> Result<String> {
+    if let Ok(dir) = find_session_in(sessions_root, query, None) {
+        let _guard = try_lock_session(&dir)?;
+        let id = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(query)
+            .to_string();
+        fs::remove_dir_all(&dir)?;
+        return Ok(id);
+    }
+    if let Ok(dir) = find_session_in(trash_root, query, None) {
+        let id = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(query)
+            .to_string();
+        fs::remove_dir_all(&dir)?;
+        return Ok(id);
+    }
+    bail!("FreeHand session '{}' not found in sessions or trash", query)
+}
+
+pub fn purge_session(query: &str) -> Result<String> {
+    purge_session_in(&freehand_sessions_root(), &freehand_trash_root(), query)
+}
+
+/// List soft-deleted sessions currently in `$FREEHAND_HOME/trash/`.
+pub fn list_trashed_sessions(limit: usize) -> Vec<SessionSummary> {
+    list_sessions_in(&freehand_trash_root(), None, true, limit)
+}
+
+/// Export a FreeHand session transcript as Markdown.
+pub fn export_markdown(session_dir: &Path) -> Result<String> {
+    let manifest = read_manifest(session_dir)?;
+    let title = manifest
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&manifest.id);
+    let mut md = format!(
+        "# {title}\n\n- **Session ID**: `{}`\n- **Mode**: `freehand`\n- **Directory**: `{}`\n- **Created**: {}\n\n---\n\n",
+        manifest.id, manifest.cwd, manifest.created
+    );
+
+    let items = read_transcript_items(session_dir)?;
+    for item in &items {
+        let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+        let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "user" {
+            let text = extract_item_text(item);
+            if text.starts_with("[harness]") {
+                md.push_str(&format!("> `{}`\n\n", text.trim()));
+            } else {
+                let clean = text.rsplit("</context>").next().unwrap_or(&text).trim();
+                md.push_str(&format!("## User\n\n{clean}\n\n"));
+            }
+        } else if role == "assistant" {
+            let text = extract_item_text(item);
+            if !text.trim().is_empty() {
+                md.push_str(&format!("## Assistant\n\n{}\n\n", text.trim()));
+            }
+        } else if item_type == "function_call" {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("bash");
+            let args = item
+                .get("arguments")
+                .and_then(Value::as_str)
+                .unwrap_or("{}");
+            md.push_str(&format!("### Tool Call (`{name}`)\n\n```json\n{args}\n```\n\n"));
+        } else if item_type == "function_call_output" {
+            let output = item.get("output").and_then(Value::as_str).unwrap_or("");
+            let preview: String = output.lines().take(60).collect::<Vec<_>>().join("\n");
+            md.push_str(&format!("### Tool Output\n\n```text\n{preview}\n```\n\n"));
+        }
+    }
+    Ok(md)
+}

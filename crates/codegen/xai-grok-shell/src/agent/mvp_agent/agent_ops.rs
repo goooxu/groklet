@@ -2391,6 +2391,7 @@ impl MvpAgent {
         let instance = Self {
             activity,
             session_registry: SessionRegistry::default(),
+            freehand_host: crate::freehand::acp_bridge::FreehandSessionHost::default(),
             resident_roster_titles: RefCell::new(HashMap::new()),
             initialize_request: OnceLock::new(),
             gateway,

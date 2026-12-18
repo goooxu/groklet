@@ -1,0 +1,344 @@
+//! FreeHand-style session management & minimal Bitter-Lesson runtime.
+//!
+//! Coexists cleanly with Groklet's default JSONL session manager, selected via:
+//! - `--session-mode freehand`
+//! - `GROKLET_SESSION_MODE=freehand`
+//! - `[session] mode = "freehand"` in `~/.groklet/config.toml`
+//!
+//! On-disk layout & JSON schemas are directly compatible with upstream `microsoft/FreeHand`:
+//! - Home: `$FREEHAND_HOME` (default `~/.freehand`; or `$GROKLET_HOME/freehand` when only
+//!   `GROKLET_HOME` is explicitly set for isolated runs)
+//! - Sessions: `<home>/sessions/<YYYYMMDD-HHMMSS-6hex>/`
+//! - Trash: `<home>/trash/<id>/` (with `.trashed-at`)
+//! - Shared git snapshots: `<home>/snapshots/<folder>-<sha16>/`
+
+pub(crate) mod acp_bridge;
+pub mod compaction;
+pub mod runtime;
+pub mod snapshots;
+pub mod store;
+
+use crate::agent::config::{Config as AgentConfig, ModelEntry, resolve_model_list};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Session management mode selectable via CLI `--session-mode`, env `GROKLET_SESSION_MODE`,
+/// or `[session] mode = ...` in `~/.groklet/config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// Groklet's default harness-managed JSONL session storage & 17-tool coding runtime.
+    #[default]
+    Default,
+    /// FreeHand-compatible flat session storage (`~/.freehand/sessions/<id>/`),
+    /// model-editable `transcript.json`, per-turn context meter, single `bash` tool,
+    /// external `git` `snapshots.git` rewind, session lock, and trash-based soft deletion.
+    Freehand,
+}
+
+impl SessionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Freehand => "freehand",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "groklet" => Some(Self::Default),
+            "freehand" => Some(Self::Freehand),
+            _ => None,
+        }
+    }
+}
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const CLI_MODE_UNSET: u8 = 0;
+const CLI_MODE_DEFAULT: u8 = 1;
+const CLI_MODE_FREEHAND: u8 = 2;
+
+static CLI_SESSION_MODE: AtomicU8 = AtomicU8::new(CLI_MODE_UNSET);
+
+/// Record the process-wide `--session-mode` CLI flag once at binary startup so every
+/// subsystem (MvpAgent, pre-ACP resume pinning, sessions/export CLI) resolves identically.
+pub fn set_cli_session_mode(mode: SessionMode) {
+    let v = match mode {
+        SessionMode::Default => CLI_MODE_DEFAULT,
+        SessionMode::Freehand => CLI_MODE_FREEHAND,
+    };
+    CLI_SESSION_MODE.store(v, Ordering::Relaxed);
+}
+
+fn process_cli_session_mode() -> Option<SessionMode> {
+    match CLI_SESSION_MODE.load(Ordering::Relaxed) {
+        CLI_MODE_DEFAULT => Some(SessionMode::Default),
+        CLI_MODE_FREEHAND => Some(SessionMode::Freehand),
+        _ => None,
+    }
+}
+
+/// Resolve effective session mode with precedence:
+/// explicit override > CLI `--session-mode` > `GROKLET_SESSION_MODE` env var >
+/// `[session] mode` in `config.toml` > `Default`.
+pub fn resolve_session_mode(
+    cli_override: Option<SessionMode>,
+    agent_config: &AgentConfig,
+) -> SessionMode {
+    if let Some(mode) = cli_override.or_else(process_cli_session_mode) {
+        return mode;
+    }
+    if let Ok(env_val) = std::env::var("GROKLET_SESSION_MODE")
+        && let Some(mode) = SessionMode::parse_str(&env_val)
+    {
+        return mode;
+    }
+    agent_config.session.mode.unwrap_or(SessionMode::Default)
+}
+
+/// Resolve effective session mode before an `AgentConfig` is loaded (fast path for CLI/resume helpers).
+pub fn effective_session_mode_fast(cli_override: Option<SessionMode>) -> SessionMode {
+    if let Some(mode) = cli_override.or_else(process_cli_session_mode) {
+        return mode;
+    }
+    if let Ok(env_val) = std::env::var("GROKLET_SESSION_MODE")
+        && let Some(mode) = SessionMode::parse_str(&env_val)
+    {
+        return mode;
+    }
+    crate::config::load_agent_config_disk_only()
+        .ok()
+        .and_then(|c| c.session.mode)
+        .unwrap_or(SessionMode::Default)
+}
+
+/// FreeHand-compatible session `config.json` schema (`provider`, `model`, `api_base`,
+/// `workdir`, `auth`, `api_key_env`, `reasoning_effort`, `context_window`, `bash_timeout_s`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreehandEndpointConfig {
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    pub model: String,
+    #[serde(rename = "api_base", alias = "base_url")]
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default = "default_auth")]
+    pub auth: String,
+    #[serde(default, skip_serializing)]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default = "default_bash_timeout_s")]
+    pub bash_timeout_s: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_headers: Vec<(String, String)>,
+    /// Preserve any additional upstream FreeHand `config.json` fields losslessly.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn default_provider() -> String {
+    "openai-responses".to_string()
+}
+
+fn default_auth() -> String {
+    "api_key".to_string()
+}
+
+fn default_bash_timeout_s() -> u64 {
+    120
+}
+
+impl FreehandEndpointConfig {
+    /// Resolve active bearer token at call time (never serialized back if read from env).
+    pub fn resolve_bearer(&self) -> Option<String> {
+        if let Some(ref key) = self.api_key
+            && !key.trim().is_empty()
+        {
+            return Some(key.clone());
+        }
+        if let Some(ref env_name) = self.api_key_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.trim().is_empty()
+        {
+            return Some(val);
+        }
+        if !self.is_custom_endpoint() {
+            for candidate in ["XAI_API_KEY", "OPENAI_API_KEY"] {
+                if let Ok(val) = std::env::var(candidate)
+                    && !val.trim().is_empty()
+                {
+                    return Some(val);
+                }
+            }
+        }
+        None
+    }
+
+    /// True for self-hosted / custom endpoints that may run keyless.
+    pub fn is_custom_endpoint(&self) -> bool {
+        !self.base_url.is_empty()
+            && !self.base_url.contains("api.x.ai")
+            && !self.base_url.contains("grok.com")
+    }
+
+    /// Redacted copy bound to `cwd` safe to persist in `config.json` (upstream FreeHand format).
+    pub fn sanitized_for_disk(&self, cwd: &std::path::Path) -> Self {
+        let mut copy = self.clone();
+        copy.api_key = None;
+        copy.workdir = Some(cwd.to_string_lossy().to_string());
+        if copy.provider.is_empty() {
+            copy.provider = default_provider();
+        }
+        if copy.auth.is_empty() {
+            copy.auth = default_auth();
+        }
+        copy
+    }
+}
+
+/// Resolve model & endpoint settings for FreeHand mode from Groklet's `AgentConfig`.
+pub fn resolve_endpoint_config(
+    agent_config: &AgentConfig,
+    cli_model: Option<&str>,
+    cli_effort: Option<&str>,
+) -> FreehandEndpointConfig {
+    let catalog = resolve_model_list(agent_config, None);
+
+    let chosen_key = cli_model
+        .map(str::to_owned)
+        .or_else(|| agent_config.default_model_override.clone())
+        .or_else(|| agent_config.models.default.clone())
+        .or_else(|| catalog.keys().next().cloned())
+        .unwrap_or_else(|| "grok-4".to_string());
+
+    let entry: ModelEntry = catalog
+        .get(&chosen_key)
+        .cloned()
+        .or_else(|| {
+            catalog
+                .values()
+                .find(|m| m.info.model == chosen_key)
+                .cloned()
+        })
+        .unwrap_or_else(|| ModelEntry::fallback(&chosen_key, &agent_config.endpoints));
+
+    let base_url = entry
+        .api_base_url
+        .as_deref()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or(&entry.info.base_url)
+        .trim_end_matches('/')
+        .to_string();
+
+    let api_key = entry.own_credential();
+    let api_key_env = entry.env_key.as_ref().and_then(|ek| {
+        let names = ek.names();
+        names
+            .iter()
+            .find(|n| std::env::var(n).ok().is_some_and(|v| !v.trim().is_empty()))
+            .or_else(|| names.first())
+            .map(|s| (*s).to_owned())
+    });
+
+    let reasoning_effort = cli_effort
+        .map(str::to_owned)
+        .or_else(|| entry.info.reasoning_effort.map(|e| e.to_string()))
+        .or_else(|| {
+            agent_config
+                .models
+                .default_reasoning_effort
+                .map(|e| e.to_string())
+        });
+
+    let context_window = Some(entry.info.context_window.get());
+
+    let mut extra_headers: Vec<(String, String)> = agent_config
+        .models
+        .extra_headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in &entry.info.extra_headers {
+        if let Some(slot) = extra_headers
+            .iter_mut()
+            .find(|(ek, _)| ek.eq_ignore_ascii_case(k))
+        {
+            slot.1 = v.clone();
+        } else {
+            extra_headers.push((k.clone(), v.clone()));
+        }
+    }
+
+    FreehandEndpointConfig {
+        provider: default_provider(),
+        model: entry.info.model.clone(),
+        base_url,
+        workdir: None,
+        auth: default_auth(),
+        api_key,
+        api_key_env,
+        reasoning_effort,
+        context_window,
+        bash_timeout_s: default_bash_timeout_s(),
+        extra_headers,
+        extra: BTreeMap::new(),
+    }
+}
+
+/// Resolve the FreeHand home directory (compatible with upstream `microsoft/FreeHand`):
+/// 1. `$FREEHAND_HOME` if set and non-empty
+/// 2. `$GROKLET_HOME/freehand` if `GROKLET_HOME` is explicitly set (keeps isolated/test runs hermetic)
+/// 3. `~/.freehand` (exact upstream FreeHand default home)
+pub fn freehand_home() -> PathBuf {
+    let dir = if let Ok(fh) = std::env::var("FREEHAND_HOME")
+        && !fh.trim().is_empty()
+    {
+        PathBuf::from(fh)
+    } else if let Ok(gh) = std::env::var("GROKLET_HOME")
+        && !gh.trim().is_empty()
+    {
+        PathBuf::from(gh).join("freehand")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join(".freehand")
+    } else {
+        PathBuf::from(".freehand")
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(()) = std::fs::create_dir_all(&dir) {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+
+    dir
+}
+
+/// Root directory for FreeHand sessions (`$FREEHAND_HOME/sessions`, default `~/.freehand/sessions`).
+pub fn freehand_sessions_root() -> PathBuf {
+    freehand_home().join("sessions")
+}
+
+/// Root directory for soft-deleted FreeHand sessions (`$FREEHAND_HOME/trash`).
+pub fn freehand_trash_root() -> PathBuf {
+    freehand_home().join("trash")
+}
+
+/// Root directory for shared external-git workspace snapshots (`$FREEHAND_HOME/snapshots`).
+pub fn freehand_snapshots_root() -> PathBuf {
+    freehand_home().join("snapshots")
+}

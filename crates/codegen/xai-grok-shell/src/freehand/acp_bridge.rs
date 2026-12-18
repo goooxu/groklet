@@ -1,0 +1,877 @@
+//! ACP bridge connecting FreeHand session management directly into Groklet's
+//! `MvpAgent` so Minimal TUI (`xai-grok-pager`), headless (`groklet -p`), and
+//! `groklet agent stdio` ALL share the exact same UI, config, and CLI pipeline.
+//!
+//! Only the session layer is separated:
+//! - Storage: `$FREEHAND_HOME/sessions/<YYYYMMDD-HHMMSS-6hex>/` (upstream FreeHand compatible)
+//! - Runtime: `FreehandAgent` (minimal prompt, single `bash` tool, model-editable `transcript.json`
+//!   with SHA-256 detection + `transcript.last_good.json` rollback, per-turn meter, no auto-compact,
+//!   external `git` `snapshots.git` rewind, `session.lock`, `trash/` soft-delete)
+
+use crate::agent::MvpAgent;
+use crate::freehand::runtime::{FreehandAgent, FreehandEvent};
+use crate::freehand::store::{
+    SessionSummary, atomic_write_json, create_session, extract_item_text, find_session,
+    fork_session_in, list_sessions, read_messages, read_transcript_items, set_title, trash_session,
+};
+use crate::freehand::{freehand_sessions_root, resolve_endpoint_config};
+use crate::session::fork::{ForkSessionRequest, ForkSessionResponse};
+use crate::session::{
+    CompactConversationRequest, CompactConversationResponse, ExtMethodResult, RewindMode,
+    RewindPointInfo, RewindPointsResponse, RewindResponse,
+};
+use agent_client_protocol::{self as acp, Client as _};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio_util::sync::CancellationToken;
+
+/// Resident FreeHand sessions owned by `MvpAgent` when `--session-mode freehand` is active.
+#[derive(Default)]
+pub(crate) struct FreehandSessionHost {
+    sessions: RefCell<HashMap<String, Rc<AsyncMutex<FreehandAgent>>>>,
+    active_cancels: RefCell<HashMap<String, CancellationToken>>,
+}
+
+impl FreehandSessionHost {
+    fn get_session(&self, sid: &acp::SessionId) -> Option<Rc<AsyncMutex<FreehandAgent>>> {
+        self.sessions.borrow().get(sid.0.as_ref()).cloned()
+    }
+
+    fn insert_session(&self, sid: String, agent: FreehandAgent) {
+        self.sessions
+            .borrow_mut()
+            .insert(sid, Rc::new(AsyncMutex::new(agent)));
+    }
+
+    pub(crate) fn remove_session(&self, sid: &acp::SessionId) {
+        if let Some(cancel) = self.active_cancels.borrow_mut().remove(sid.0.as_ref()) {
+            cancel.cancel();
+        }
+        self.sessions.borrow_mut().remove(sid.0.as_ref());
+    }
+
+    pub(crate) fn cancel_session(&self, sid: &acp::SessionId) {
+        if let Some(cancel) = self.active_cancels.borrow().get(sid.0.as_ref()) {
+            cancel.cancel();
+        }
+    }
+
+    pub(crate) fn cancel_all(&self) {
+        for cancel in self.active_cancels.borrow().values() {
+            cancel.cancel();
+        }
+    }
+
+    fn first_session_id(&self) -> Option<String> {
+        self.sessions.borrow().keys().next().cloned()
+    }
+}
+
+fn extract_meta_str<'a>(meta: Option<&'a acp::Meta>, key: &str) -> Option<&'a str> {
+    meta.and_then(|m| m.get(key)).and_then(Value::as_str)
+}
+
+fn resolve_agent_endpoint(
+    agent: &MvpAgent,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+) -> crate::freehand::FreehandEndpointConfig {
+    let cfg = agent.cfg.borrow();
+    let eff_str = effort_override
+        .map(str::to_owned)
+        .or_else(|| cfg.reasoning_effort_override.map(|e| e.to_string()));
+    resolve_endpoint_config(&cfg, model_override, eff_str.as_deref())
+}
+
+fn build_session_model_state(
+    agent: &MvpAgent,
+    active_model: &str,
+) -> (acp::SessionModelState, Vec<acp::SessionConfigOption>) {
+    let mut models = agent.model_state(None);
+    if !active_model.is_empty() {
+        models.current_model_id = acp::ModelId::new(active_model.to_string());
+    }
+    let config_options = agent.acp_config_options(None, &models);
+    (models, config_options)
+}
+
+/// Handle `acp::Agent::new_session` in FreeHand mode.
+pub(crate) async fn handle_new_session(
+    agent: &MvpAgent,
+    arguments: acp::NewSessionRequest,
+) -> Result<acp::NewSessionResponse, acp::Error> {
+    let cwd = if arguments.cwd.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        arguments.cwd.clone()
+    };
+
+    let explicit_id = extract_meta_str(arguments.meta.as_ref(), "x.ai/sessionId")
+        .or_else(|| extract_meta_str(arguments.meta.as_ref(), "sessionId"));
+    let model_override = extract_meta_str(arguments.meta.as_ref(), "modelId")
+        .or_else(|| extract_meta_str(arguments.meta.as_ref(), "model"));
+    let effort_override = extract_meta_str(arguments.meta.as_ref(), "reasoningEffort");
+    let non_interactive = arguments
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("nonInteractive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let endpoint = resolve_agent_endpoint(agent, model_override, effort_override);
+    let session_dir = create_session(&cwd, &endpoint, !non_interactive, explicit_id)
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    let fh_agent = FreehandAgent::open(session_dir, endpoint.clone())
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+
+    let sid_str = fh_agent.session_id.clone();
+    let transcript_path = fh_agent.transcript_path().to_string_lossy().to_string();
+    let session_id = acp::SessionId::new(sid_str.clone());
+    agent.freehand_host.insert_session(sid_str, fh_agent);
+
+    let (models, config_options) = build_session_model_state(agent, &endpoint.model);
+    let meta = json!({
+        "sessionMode": "freehand",
+        "transcriptPath": transcript_path,
+    });
+
+    Ok(acp::NewSessionResponse::new(session_id)
+        .models(Some(models))
+        .config_options(Some(config_options))
+        .meta(meta.as_object().cloned()))
+}
+
+/// Replay a FreeHand session's persisted `transcript.json` over ACP so Minimal TUI
+/// renders the full resumed conversation cleanly.
+async fn replay_transcript_to_client(
+    agent: &MvpAgent,
+    session_id: &acp::SessionId,
+    items: &[Value],
+) {
+    for item in items {
+        let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+
+        if role == "user" {
+            let text = extract_item_text(item);
+            if text.is_empty() {
+                continue;
+            }
+            if text.starts_with("[harness]") {
+                let notif = acp::SessionNotification::new(
+                    session_id.clone(),
+                    acp::SessionUpdate::AgentThoughtChunk(acp::ContentChunk::new(
+                        acp::ContentBlock::Text(acp::TextContent::new(format!("{text}\n"))),
+                    )),
+                );
+                let _ = agent.gateway.session_notification(notif).await;
+            } else {
+                let clean = text.rsplit("</context>").next().unwrap_or(&text).trim();
+                let notif = acp::SessionNotification::new(
+                    session_id.clone(),
+                    acp::SessionUpdate::UserMessageChunk(acp::ContentChunk::new(
+                        acp::ContentBlock::Text(acp::TextContent::new(clean.to_string())),
+                    )),
+                );
+                let _ = agent.gateway.session_notification(notif).await;
+            }
+        } else if role == "assistant" {
+            let text = extract_item_text(item);
+            if !text.is_empty() {
+                let notif = acp::SessionNotification::new(
+                    session_id.clone(),
+                    acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
+                        acp::ContentBlock::Text(acp::TextContent::new(text)),
+                    )),
+                );
+                let _ = agent.gateway.session_notification(notif).await;
+            }
+        } else if kind == "function_call" {
+            let call_id = item
+                .get("call_id")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("call_0");
+            let args_raw = item
+                .get("arguments")
+                .and_then(Value::as_str)
+                .unwrap_or("{}");
+            let cmd = serde_json::from_str::<Value>(args_raw)
+                .ok()
+                .and_then(|v| v.get("command").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| args_raw.to_string());
+            let title = format!("bash: {}", cmd.chars().take(60).collect::<String>());
+            let tc = acp::ToolCall::new(acp::ToolCallId::new(call_id.to_string()), title)
+                .kind(acp::ToolKind::Execute)
+                .status(acp::ToolCallStatus::Completed)
+                .raw_input(json!({ "command": cmd }));
+            let notif = acp::SessionNotification::new(
+                session_id.clone(),
+                acp::SessionUpdate::ToolCall(tc),
+            );
+            let _ = agent.gateway.session_notification(notif).await;
+        } else if kind == "function_call_output" {
+            let call_id = item
+                .get("call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("call_0");
+            let output = item.get("output").and_then(Value::as_str).unwrap_or("");
+            let fields = acp::ToolCallUpdateFields::new()
+                .status(acp::ToolCallStatus::Completed)
+                .content(vec![acp::ToolCallContent::Content(acp::Content::new(
+                    acp::ContentBlock::Text(acp::TextContent::new(output.to_string())),
+                ))])
+                .raw_output(json!({ "output": output }));
+            let upd = acp::ToolCallUpdate::new(acp::ToolCallId::new(call_id.to_string()), fields);
+            let notif = acp::SessionNotification::new(
+                session_id.clone(),
+                acp::SessionUpdate::ToolCallUpdate(upd),
+            );
+            let _ = agent.gateway.session_notification(notif).await;
+        }
+    }
+}
+
+async fn attach_freehand_session(
+    agent: &MvpAgent,
+    session_id: &acp::SessionId,
+    cwd_hint: &std::path::Path,
+    meta: Option<&acp::Meta>,
+    replay: bool,
+) -> Result<(acp::SessionModelState, Vec<acp::SessionConfigOption>), acp::Error> {
+    let cwd_opt = if cwd_hint.as_os_str().is_empty() {
+        None
+    } else {
+        Some(cwd_hint)
+    };
+    let model_override = extract_meta_str(meta, "modelId").or_else(|| extract_meta_str(meta, "model"));
+    let effort_override = extract_meta_str(meta, "reasoningEffort");
+
+    let existing = agent.freehand_host.get_session(session_id);
+    let (model_name, replay_items) = if let Some(handle) = existing {
+        let guard = handle.lock().await;
+        (guard.endpoint.model.clone(), guard.items.clone())
+    } else {
+        let dir = find_session(session_id.0.as_ref(), cwd_opt).map_err(|e| {
+            acp::Error::resource_not_found(Some(format!("FreeHand session not found: {e}")))
+        })?;
+        let mut endpoint = resolve_agent_endpoint(agent, model_override, effort_override);
+        // Honor the session's persisted model if caller did not explicitly override
+        if model_override.is_none()
+            && let Ok(raw_cfg) = std::fs::read_to_string(dir.join("config.json"))
+            && let Ok(saved_cfg) =
+                serde_json::from_str::<crate::freehand::FreehandEndpointConfig>(&raw_cfg)
+        {
+            if !saved_cfg.model.is_empty() {
+                endpoint = resolve_agent_endpoint(agent, Some(&saved_cfg.model), effort_override);
+            }
+        }
+        let fh_agent = FreehandAgent::open(dir, endpoint.clone())
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+        let items = fh_agent.items.clone();
+        let canonical_id = fh_agent.session_id.clone();
+        agent
+            .freehand_host
+            .insert_session(canonical_id, fh_agent);
+        (endpoint.model, items)
+    };
+
+    if replay && !replay_items.is_empty() {
+        replay_transcript_to_client(agent, session_id, &replay_items).await;
+    }
+
+    Ok(build_session_model_state(agent, &model_name))
+}
+
+/// Handle `acp::Agent::load_session` in FreeHand mode.
+pub(crate) async fn handle_load_session(
+    agent: &MvpAgent,
+    arguments: acp::LoadSessionRequest,
+) -> Result<acp::LoadSessionResponse, acp::Error> {
+    let is_headless =
+        agent.cfg.borrow().mode == crate::agent::config::AgentMode::Headless;
+    let (models, config_options) = attach_freehand_session(
+        agent,
+        &arguments.session_id,
+        &arguments.cwd,
+        arguments.meta.as_ref(),
+        !is_headless,
+    )
+    .await?;
+    Ok(acp::LoadSessionResponse::new()
+        .models(Some(models))
+        .config_options(Some(config_options)))
+}
+
+/// Handle `acp::Agent::resume_session` in FreeHand mode.
+pub(crate) async fn handle_resume_session(
+    agent: &MvpAgent,
+    arguments: acp::ResumeSessionRequest,
+) -> Result<acp::ResumeSessionResponse, acp::Error> {
+    let (models, config_options) = attach_freehand_session(
+        agent,
+        &arguments.session_id,
+        &arguments.cwd,
+        arguments.meta.as_ref(),
+        false,
+    )
+    .await?;
+    Ok(acp::ResumeSessionResponse::new()
+        .models(Some(models))
+        .config_options(Some(config_options)))
+}
+
+/// Handle `acp::Agent::list_sessions` in FreeHand mode.
+pub(crate) async fn handle_list_sessions(
+    args: acp::ListSessionsRequest,
+) -> Result<acp::ListSessionsResponse, acp::Error> {
+    let sessions = list_sessions(args.cwd.as_deref(), 50);
+    let rows: Vec<acp::SessionInfo> = sessions.into_iter().map(summary_to_acp_info).collect();
+    Ok(acp::ListSessionsResponse::new(rows))
+}
+
+fn summary_to_acp_info(s: SessionSummary) -> acp::SessionInfo {
+    let title = if s.title.trim().is_empty() {
+        None
+    } else {
+        Some(s.title)
+    };
+    let updated_iso = chrono::DateTime::from_timestamp(s.asked_ts as i64, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| s.created.clone());
+    acp::SessionInfo::new(acp::SessionId::new(s.id), PathBuf::from(s.cwd))
+        .title(title)
+        .updated_at(Some(updated_iso))
+}
+
+/// Handle `acp::Agent::prompt` in FreeHand mode — streams live deltas, bash tool calls,
+/// results, harness notes, and per-turn meter straight into Groklet's Minimal TUI / headless emitter.
+pub(crate) async fn handle_prompt(
+    agent: &MvpAgent,
+    arguments: acp::PromptRequest,
+) -> Result<acp::PromptResponse, acp::Error> {
+    let sid = arguments.session_id.clone();
+    let handle = agent
+        .freehand_host
+        .get_session(&sid)
+        .ok_or_else(|| acp::Error::invalid_params().data("unknown FreeHand session id"))?;
+
+    let mut prompt_parts = Vec::new();
+    for block in &arguments.prompt {
+        if let acp::ContentBlock::Text(t) = block {
+            prompt_parts.push(t.text.clone());
+        }
+    }
+    let user_text = prompt_parts.join("\n");
+
+    let cancel = CancellationToken::new();
+    agent
+        .freehand_host
+        .active_cancels
+        .borrow_mut()
+        .insert(sid.0.to_string(), cancel.clone());
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<FreehandEvent>();
+    let gw = agent.gateway.clone();
+    let sid_for_stream = sid.clone();
+
+    let pump_task = tokio::task::spawn_local(async move {
+        while let Some(ev) = ev_rx.recv().await {
+            let update = match ev {
+                FreehandEvent::TextDelta(delta) => acp::SessionUpdate::AgentMessageChunk(
+                    acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(delta))),
+                ),
+                FreehandEvent::TextComplete(_) => continue,
+                FreehandEvent::ToolCall { call_id, command } => {
+                    let short: String = command.chars().take(60).collect();
+                    let tc = acp::ToolCall::new(
+                        acp::ToolCallId::new(call_id),
+                        format!("bash: {short}"),
+                    )
+                    .kind(acp::ToolKind::Execute)
+                    .status(acp::ToolCallStatus::InProgress)
+                    .raw_input(json!({ "command": command }));
+                    acp::SessionUpdate::ToolCall(tc)
+                }
+                FreehandEvent::ToolResult {
+                    call_id,
+                    exit_code,
+                    output_preview,
+                } => {
+                    let status = if exit_code == 0 {
+                        acp::ToolCallStatus::Completed
+                    } else {
+                        acp::ToolCallStatus::Failed
+                    };
+                    let rendered = if output_preview.is_empty() {
+                        format!("[exit {exit_code}]")
+                    } else {
+                        format!("{output_preview}\n[exit {exit_code}]")
+                    };
+                    let fields = acp::ToolCallUpdateFields::new()
+                        .status(status)
+                        .content(vec![acp::ToolCallContent::Content(acp::Content::new(
+                            acp::ContentBlock::Text(acp::TextContent::new(rendered)),
+                        ))])
+                        .raw_output(json!({
+                            "exit_code": exit_code,
+                            "output": output_preview,
+                        }));
+                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                        acp::ToolCallId::new(call_id),
+                        fields,
+                    ))
+                }
+                FreehandEvent::HarnessNote(note) | FreehandEvent::Meter(note) => {
+                    acp::SessionUpdate::AgentThoughtChunk(acp::ContentChunk::new(
+                        acp::ContentBlock::Text(acp::TextContent::new(format!("{note}\n"))),
+                    ))
+                }
+            };
+            let notif = acp::SessionNotification::new(sid_for_stream.clone(), update);
+            let _ = gw.session_notification(notif).await;
+        }
+    });
+
+    let turn_res = {
+        let mut fh_guard = handle.lock().await;
+        fh_guard
+            .run_user_turn(&user_text, None, cancel.clone(), |ev| {
+                let _ = ev_tx.send(ev);
+            })
+            .await
+    };
+    drop(ev_tx);
+    let _ = pump_task.await;
+    agent
+        .freehand_host
+        .active_cancels
+        .borrow_mut()
+        .remove(sid.0.as_ref());
+
+    match turn_res {
+        Ok(outcome) => {
+            let stop = if cancel.is_cancelled() {
+                acp::StopReason::Cancelled
+            } else {
+                acp::StopReason::EndTurn
+            };
+            let meta = json!({
+                "usage": {
+                    "input_tokens": outcome.input_tokens,
+                    "output_tokens": outcome.output_tokens,
+                    "total_tokens": outcome.input_tokens + outcome.output_tokens,
+                },
+                "sessionMode": "freehand",
+                "transcriptEdits": outcome.transcript_edits,
+            });
+            Ok(acp::PromptResponse::new(stop).meta(meta.as_object().cloned()))
+        }
+        Err(err) => Err(acp::Error::internal_error().data(err.to_string())),
+    }
+}
+
+/// Handle `set_session_model` in FreeHand mode (updates active session's model & `config.json`).
+pub(crate) async fn handle_set_model(
+    agent: &MvpAgent,
+    args: acp::SetSessionModelRequest,
+) -> Result<acp::SetSessionModelResponse, acp::Error> {
+    let Some(handle) = agent.freehand_host.get_session(&args.session_id) else {
+        return Err(acp::Error::invalid_params().data("unknown FreeHand session id"));
+    };
+    let mut fh = handle.lock().await;
+    let effort = fh.endpoint.reasoning_effort.clone();
+    let new_ep = resolve_agent_endpoint(agent, Some(args.model_id.0.as_ref()), effort.as_deref());
+    fh.endpoint = new_ep.clone();
+    let _ = atomic_write_json(&fh.session_dir.join("config.json"), &new_ep.sanitized_for_disk(&fh.cwd));
+    Ok(acp::SetSessionModelResponse::new())
+}
+
+/// Handle `set_session_config_option` (e.g. `/effort`, `/model`) in FreeHand mode.
+pub(crate) async fn handle_set_config_option(
+    agent: &MvpAgent,
+    args: acp::SetSessionConfigOptionRequest,
+) -> Result<acp::SetSessionConfigOptionResponse, acp::Error> {
+    let Some(handle) = agent.freehand_host.get_session(&args.session_id) else {
+        return Err(acp::Error::invalid_params().data("unknown FreeHand session id"));
+    };
+    let mut fh = handle.lock().await;
+    let key = args.config_id.0.as_ref();
+    let val = args
+        .value
+        .as_value_id()
+        .map(|v| v.0.as_ref())
+        .unwrap_or("");
+    if key == "reasoning_effort" || key == "effort" {
+        fh.endpoint.reasoning_effort = if val.is_empty() || val == "default" {
+            None
+        } else {
+            Some(val.to_string())
+        };
+    } else if key == "model" {
+        let effort = fh.endpoint.reasoning_effort.clone();
+        fh.endpoint = resolve_agent_endpoint(agent, Some(val), effort.as_deref());
+    }
+    let _ = atomic_write_json(
+        &fh.session_dir.join("config.json"),
+        &fh.endpoint.sanitized_for_disk(&fh.cwd),
+    );
+    let (models, config_options) = build_session_model_state(agent, &fh.endpoint.model);
+    let _ = models;
+    Ok(acp::SetSessionConfigOptionResponse::new(config_options))
+}
+
+/// Handle FreeHand-specific ACP extension methods (`x.ai/session/*`, `x.ai/compact_conversation`,
+/// `x.ai/rewind/*`). Returns `None` for non-session methods so `MvpAgent::ext_method` falls through
+/// to shared Groklet handlers (`x.ai/models/list`, `x.ai/getApiKey`, etc.).
+pub(crate) async fn try_handle_ext_method(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Option<Result<acp::ExtResponse, acp::Error>> {
+    let method = args.method.as_ref();
+    match method {
+        "x.ai/session/list" | "x.ai/sessions/list" => Some(handle_ext_session_list(args).await),
+        "x.ai/session/info" => Some(handle_ext_session_info(agent, args).await),
+        "x.ai/session/usage" => Some(handle_ext_session_usage(agent, args).await),
+        "x.ai/session/close" => Some(handle_ext_session_close(agent, args).await),
+        "x.ai/session/rename" => Some(handle_ext_session_rename(args).await),
+        "x.ai/session/delete" => Some(handle_ext_session_delete(agent, args).await),
+        "x.ai/session/fork" => Some(handle_ext_session_fork(args).await),
+        m if m.starts_with("x.ai/compact_conversation") => {
+            Some(handle_ext_compact(agent, args).await)
+        }
+        "x.ai/rewind/points" => Some(handle_ext_rewind_points(agent, args).await),
+        "x.ai/rewind/execute" => Some(handle_ext_rewind_execute(agent, args).await),
+        _ => None,
+    }
+}
+
+async fn handle_ext_session_list(args: &acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get()).unwrap_or_else(|_| json!({}));
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(50);
+
+    let list = list_sessions(cwd.as_deref(), limit);
+    let sessions: Vec<Value> = list
+        .into_iter()
+        .map(|s| {
+            let updated_iso = chrono::DateTime::from_timestamp(s.asked_ts as i64, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| s.created.clone());
+            json!({
+                "sessionId": s.id,
+                "cwd": s.cwd,
+                "title": if s.title.trim().is_empty() { Value::Null } else { Value::String(s.title) },
+                "updatedAt": updated_iso,
+                "_meta": {
+                    "x.ai/session": {
+                        "createdAt": s.created,
+                        "source": "local",
+                        "kind": "build",
+                        "sessionMode": "freehand",
+                        "turns": s.turns,
+                    }
+                }
+            })
+        })
+        .collect();
+
+    ExtMethodResult::success(json!({
+        "sessions": sessions,
+        "nextCursor": Value::Null,
+        "_meta": {
+            "x.ai/partial": { "conversations": false }
+        }
+    }))
+    .to_ext_response()
+    .map_err(|e| acp::Error::internal_error().data(e.to_string()))
+}
+
+async fn handle_ext_session_info(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get()).unwrap_or_else(|_| json!({}));
+    let sid_str = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| agent.freehand_host.first_session_id());
+
+    let Some(sid_str) = sid_str else {
+        return ExtMethodResult::success(json!({}))
+            .to_ext_response()
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()));
+    };
+    let Some(handle) = agent.freehand_host.get_session(&acp::SessionId::new(sid_str)) else {
+        return ExtMethodResult::success(json!({}))
+            .to_ext_response()
+            .map_err(|e| acp::Error::internal_error().data(e.to_string()));
+    };
+    let fh = handle.lock().await;
+    let payload = json!({
+        "sessionId": fh.session_id,
+        "cwd": fh.cwd.to_string_lossy(),
+        "model": fh.endpoint.model,
+        "sessionMode": "freehand",
+        "transcriptPath": fh.transcript_path().to_string_lossy(),
+        "turns": fh.meta.turn,
+        "transcriptEdits": fh.meta.transcript_edits,
+        "contextInfo": {
+            "totalTokens": fh.meta.last_context_tokens,
+            "contextWindow": fh.endpoint.context_window.unwrap_or(0),
+            "messageTokens": fh.meta.last_context_tokens,
+        }
+    });
+    ExtMethodResult::success(payload)
+        .to_ext_response()
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))
+}
+
+async fn handle_ext_session_usage(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get()).unwrap_or_else(|_| json!({}));
+    let sid_str = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| agent.freehand_host.first_session_id());
+
+    let (input_tokens, output_tokens, total_tokens, num_turns) = match sid_str
+        .and_then(|s| agent.freehand_host.get_session(&acp::SessionId::new(s)))
+    {
+        Some(handle) => {
+            let fh = handle.lock().await;
+            (
+                fh.meta.input_tokens,
+                fh.meta.output_tokens,
+                fh.meta.input_tokens + fh.meta.output_tokens,
+                fh.meta.turn,
+            )
+        }
+        None => (0, 0, 0, 0),
+    };
+
+    crate::extensions::to_raw_response(&json!({
+        "input_tokens": input_tokens,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": output_tokens,
+        "reasoning_tokens": 0,
+        "total_tokens": total_tokens,
+        "num_turns": num_turns,
+    }))
+}
+
+async fn handle_ext_session_close(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get()).unwrap_or_else(|_| json!({}));
+    if let Some(sid) = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+    {
+        agent.freehand_host.remove_session(&acp::SessionId::new(sid));
+    }
+    ExtMethodResult::success(json!({ "closed": true }))
+        .to_ext_response()
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))
+}
+
+async fn handle_ext_session_rename(args: &acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let sid = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
+    let title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .ok_or_else(|| acp::Error::invalid_params().data("title required"))?;
+    let dir = find_session(sid, None)
+        .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
+    set_title(&dir, title).map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    crate::extensions::to_raw_response(&json!({
+        "sessionId": sid,
+        "title": title,
+    }))
+}
+
+async fn handle_ext_session_delete(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let sid = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
+    agent.freehand_host.remove_session(&acp::SessionId::new(sid));
+    let dst = trash_session(sid).map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    crate::extensions::to_raw_response(&json!({
+        "deleted": true,
+        "trashedPath": dst.to_string_lossy(),
+    }))
+}
+
+async fn handle_ext_session_fork(args: &acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
+    let req: ForkSessionRequest = crate::extensions::parse_params(args)?;
+    let src_dir = find_session(&req.source_session_id, Some(std::path::Path::new(&req.source_cwd)))
+        .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
+    let new_dir = fork_session_in(
+        &freehand_sessions_root(),
+        &src_dir,
+        req.new_session_id.as_deref(),
+        req.target_prompt_index,
+    )
+    .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    let new_id = new_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let copied_items = read_transcript_items(&new_dir).map(|v| v.len()).unwrap_or(0);
+    let resp = ForkSessionResponse {
+        new_session_id: new_id,
+        chat_messages_copied: copied_items,
+        updates_copied: 0,
+        plan_state_copied: false,
+        new_cwd: req.new_cwd,
+        parent_session_id: req.source_session_id,
+        new_model_id: req.new_model_id,
+    };
+    crate::extensions::to_raw_response(&resp)
+}
+
+async fn handle_ext_compact(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let req: CompactConversationRequest = crate::extensions::parse_params(args)?;
+    let sid = acp::SessionId::new(req.session_id);
+    let handle = agent
+        .freehand_host
+        .get_session(&sid)
+        .ok_or_else(|| acp::Error::resource_not_found(Some("FreeHand session not found".into())))?;
+    let mut fh = handle.lock().await;
+    fh.compact_now(None)
+        .await
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    crate::extensions::to_raw_response(&CompactConversationResponse {})
+}
+
+async fn handle_ext_rewind_points(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let sid = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
+    let handle = agent
+        .freehand_host
+        .get_session(&acp::SessionId::new(sid))
+        .ok_or_else(|| acp::Error::resource_not_found(Some("FreeHand session not found".into())))?;
+    let fh = handle.lock().await;
+    let snaps = crate::freehand::snapshots::WorkspaceSnapshots::new(&fh.session_dir, &fh.cwd);
+    let checkpoints = snaps.list_checkpoints();
+    let msgs = read_messages(&fh.session_dir);
+
+    let points: Vec<RewindPointInfo> = checkpoints
+        .into_iter()
+        .enumerate()
+        .map(|(idx, cp)| {
+            let created_at = chrono::DateTime::from_timestamp(cp.time as i64, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_default();
+            let preview = msgs
+                .get(idx)
+                .and_then(|m| m.text.clone())
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| if cp.label.is_empty() { None } else { Some(cp.label) });
+            RewindPointInfo {
+                prompt_index: idx,
+                created_at,
+                num_file_snapshots: 1,
+                has_file_changes: true,
+                prompt_preview: preview,
+            }
+        })
+        .collect();
+
+    crate::extensions::to_raw_response(&RewindPointsResponse {
+        rewind_points: points,
+    })
+}
+
+async fn handle_ext_rewind_execute(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
+    let params: Value = serde_json::from_str(args.params.get())
+        .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+    let sid = params
+        .get("sessionId")
+        .or_else(|| params.get("session_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
+    let target_idx = params
+        .get("targetPromptIndex")
+        .or_else(|| params.get("target_prompt_index"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .ok_or_else(|| acp::Error::invalid_params().data("targetPromptIndex required"))?;
+
+    let handle = agent
+        .freehand_host
+        .get_session(&acp::SessionId::new(sid))
+        .ok_or_else(|| acp::Error::resource_not_found(Some("FreeHand session not found".into())))?;
+    let mut fh = handle.lock().await;
+    let prompt_text = read_messages(&fh.session_dir)
+        .get(target_idx)
+        .and_then(|m| m.text.clone());
+    // Groklet rewind uses 0-based prompt_index; snapshots.rewind_to uses 1-based index.
+    let summary = fh
+        .rewind(Some(target_idx + 1))
+        .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+
+    let resp = RewindResponse {
+        success: true,
+        target_prompt_index: target_idx,
+        mode: RewindMode::All,
+        reverted_files: vec![format!(
+            "{} restored, {} removed",
+            summary.restored_files, summary.removed_files
+        )],
+        clean_files: Vec::new(),
+        conflicts: Vec::new(),
+        prompt_text,
+        error: None,
+    };
+    crate::extensions::to_raw_response(&resp)
+}

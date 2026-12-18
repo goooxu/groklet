@@ -68,6 +68,24 @@ groklet inspect
 groklet doctor
 ```
 
+## Session modes (`default` vs. `freehand`)
+
+Groklet ships two coexisting local session managers selectable via `--session-mode`, `GROKLET_SESSION_MODE`, or `[session] mode` in `~/.groklet/config.toml`:
+
+- **`default` (Groklet)**: Harness-managed JSONL sessions under `~/.groklet/sessions/<cwd>/<uuid>/`, 17 local tools, and automatic context compaction.
+- **`freehand`** (on-disk compatible with [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)): Flat sessions under `$FREEHAND_HOME/sessions/YYYYMMDD-HHMMSS-<6hex>/` (default `~/.freehand/sessions/`), single `bash` tool + ~200-word minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn context/token/elapsed meter, auto-compaction off (manual `/compact` available), external `git` workspace snapshots under `$FREEHAND_HOME/snapshots/` (`/rewind`), `.state/session.lock`, and soft-delete trash (`$FREEHAND_HOME/trash/`).
+
+```sh
+# Switch via CLI flag (or GROKLET_SESSION_MODE=freehand, or [session] mode = "freehand")
+groklet --session-mode freehand
+groklet --session-mode freehand -p "Inspect the repo and run tests" --output-format json
+groklet --session-mode freehand -c
+groklet --session-mode freehand sessions list
+groklet --session-mode freehand sessions delete <id>      # soft-delete to ~/.freehand/trash/
+groklet --session-mode freehand sessions restore <id>
+groklet --session-mode freehand sessions delete <id> --purge
+```
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
