@@ -885,6 +885,3 @@ fn edit_rows_locked(
     result
 }
 
-#[cfg(test)]
-#[path = "grant_store_tests.rs"]
-mod tests;

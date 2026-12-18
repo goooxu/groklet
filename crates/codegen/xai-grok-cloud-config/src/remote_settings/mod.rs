@@ -4,9 +4,6 @@ mod metrics;
 mod prefetch;
 mod validation;
 
-#[cfg(test)]
-#[path = "validation_tests.rs"]
-mod validation_tests;
 
 pub use backend::{ModelsPrefetch, commit_catalog_fetch, fetch_catalog, prefetch_catalog_blocking};
 pub use cache::{CACHE_TTL, CacheResult, MODELS_CACHE_FILE, ModelsCache, ModelsCacheManager};

@@ -312,7 +312,7 @@ fn format_workflow_status_reminder(
             }
             let max_budget_exhausted = run.status
                 == crate::session::workflow::tracker::WorkflowRunStatus::BudgetLimited
-                && run.agents_used >= xai_workflow::MAX_AGENT_BUDGET;
+                && run.agents_used >= crate::session::workflow::MAX_AGENT_BUDGET;
             if max_budget_exhausted {
                 let _ = write!(buf, "\n  Not resumable: start a new workflow run.");
             } else {
@@ -444,7 +444,7 @@ fn format_workflow_completion_reminder(
             buf.push('\n');
         }
         if run.status == crate::session::workflow::tracker::WorkflowRunStatus::BudgetLimited {
-            if run.agents_used >= xai_workflow::MAX_AGENT_BUDGET {
+            if run.agents_used >= crate::session::workflow::MAX_AGENT_BUDGET {
                 let _ = writeln!(
                     buf,
                     "  Not resumable: this run reached the maximum agent budget; start a new \

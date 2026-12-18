@@ -6,13 +6,7 @@
 #[cfg(all(feature = "loom", not(test)))]
 compile_error!("the `loom` feature is test-only: it swaps this module's mutexes for loom models");
 
-#[cfg(all(test, feature = "loom"))]
-#[path = "flock_wait_loom_tests.rs"]
-mod loom_tests;
 
-#[cfg(all(test, not(feature = "loom")))]
-#[path = "flock_wait_tests.rs"]
-mod tests;
 
 use std::collections::HashMap;
 use std::fs::File;

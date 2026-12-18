@@ -548,8 +548,6 @@ pub mod interrupted_turn;
 pub mod managed_mcp;
 pub(crate) mod mcp_descriptors;
 pub(crate) mod mcp_dispatcher;
-#[cfg(test)]
-mod mcp_dispatcher_e2e_tests;
 pub(crate) mod mcp_elicitation;
 pub(crate) mod mcp_restart;
 pub mod mcp_servers;

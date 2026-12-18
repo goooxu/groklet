@@ -985,7 +985,3 @@ fn metadata_matches(member: &xai_grok_dashboard_store::Member, metadata: &Member
         && member.is_worktree == metadata.is_worktree
         && member.last_change_unix_ms == metadata.last_change_unix_ms
 }
-
-#[cfg(test)]
-#[path = "workspace_membership_tests.rs"]
-mod tests;

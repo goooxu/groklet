@@ -48,7 +48,6 @@ pub(crate) use notes::{recap_unavailable_toast, scrollback_has_user_messages};
 pub(crate) use permissions::resolve_permission_queue_transition;
 pub(crate) use prompt::dispatch_initial_prompt;
 pub(in crate::app) use prompt::{
-    present_export_copy_tip, show_small_screen_tip, show_ssh_wrap_tip,
 };
 pub(crate) use prompt_ack::reconcile_overdue_prompt_acks;
 pub(super) use queue::{

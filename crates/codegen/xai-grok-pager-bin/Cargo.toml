@@ -54,15 +54,10 @@ xai-grok-config = { workspace = true }
 xai-grok-sandbox = { path = "../xai-grok-sandbox", default-features = false }
 xai-grok-extra-ca = { workspace = true }
 
-# Binary hardening: compile-time string + control-flow obfuscation.
-obfstr = { workspace = true }
-cryptify = { workspace = true }
-
 # Single-binary builds: the embedded runtime, its unpacker, and the site setup command.
 clap = { workspace = true, features = ["derive"], optional = true }
 serde = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-tar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 xai-dirs = { workspace = true, optional = true }
@@ -98,12 +93,10 @@ clap = { workspace = true, features = ["derive"] }
 default = [
     "stock",
     "jemalloc",
-    "sandbox-enforce",
     ]
 default-bazel = [
     "stock",
     "jemalloc",
-    "sandbox-enforce",
     "local-workspace",
     ]
 # The defaults of the crates this binary builds on. `default` and `release-dist` turn them on; a
@@ -116,7 +109,7 @@ stock = [
 ]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys", "dep:tikv-jemalloc-ctl"]
 # xai-grok-workspace no longer enables sandbox-enforce by default, so enable it here.
-sandbox-enforce = ["xai-grok-pager/sandbox-enforce", "xai-grok-workspace/sandbox-enforce"]
+sandbox-enforce = []
 local-workspace = ["xai-grok-pager/local-workspace"]
 # Test-only, prod-inert seam: lets the e2e harness install a TEST-signed managed-policy key the
 # spawned pager trusts. Double locked out of production: absent from `default`, `default-bazel`, and

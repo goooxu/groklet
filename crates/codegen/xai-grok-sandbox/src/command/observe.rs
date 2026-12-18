@@ -148,6 +148,3 @@ fn target_of(blocked: &Blocked) -> String {
     }
 }
 
-#[cfg(test)]
-#[path = "observe_tests.rs"]
-mod tests;

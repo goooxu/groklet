@@ -904,7 +904,6 @@ pub struct AppView {
     pub ssh_wrap_tip_evaluated: bool,
     /// State for the clipboard-image tip, polled opportunistically and only while the terminal is focused.
     /// Poll throttle, changeCount delta-detection, fire cooldown, and changeCount dedup (macOS-only at the probe layer).
-    pub clipboard_focus_tip: crate::tips::clipboard_focus::ClipboardFocusTipState,
     /// Persisted worktree preference for `/new`.
     /// Defaults to [`WorktreeMode::Never`] (no popup).
     pub new_session_worktree_mode: WorktreeMode,
@@ -984,8 +983,6 @@ pub struct AppView {
     /// Newest `SetCodingDataSharing` write. Bumped per dispatch and echoed on the `TaskResult`.
     /// Only the newest result directly sets the mirror; an older success may update the pending rollback, which does not establish commit order.
     pub coding_data_write_seq: u64,
-    /// Persisted `[cli].show_tips` mirror. `None` means no override (default `true`).
-    pub show_tips: Option<bool>,
     /// Persisted `[cli].auto_update` mirror. `None` means no override (default `true`).
     pub auto_update: Option<bool>,
     /// Persisted `[toolset.ask_user_question].timeout_enabled` mirror, seeded from the effective TOML merge like `show_tips`.
@@ -1054,7 +1051,6 @@ pub struct AppView {
     /// Onboarding tutorial overlay, if open.
     /// Top-level (not per-agent) so it works over both the welcome screen and an agent session.
     /// Opened by `/tutorial` (also in the command palette).
-    pub tutorial: Option<crate::views::tutorial::TutorialState>,
     /// Agent Dashboard state.
     /// `Some(_)` only when the dashboard view is active (`active_view == AgentDashboard`) or recently closed.
     /// Held outside the `ActiveView` discriminant because `DashboardState` is not `Copy` (owns its prompt widget, peek panel, etc.).
@@ -1496,7 +1492,6 @@ impl AppView {
             last_known_terminal_rows: 0,
             small_screen_tip_evaluated: false,
             ssh_wrap_tip_evaluated: false,
-            clipboard_focus_tip: Default::default(),
             new_session_worktree_mode: WorktreeMode::Never,
             fork_worktree_mode: WorktreeMode::Ask,
             restore_code: None,
@@ -1532,7 +1527,6 @@ impl AppView {
             privacy_banner_acked: None,
             coding_data_pending_write: None,
             coding_data_write_seq: 0,
-            show_tips: None,
             auto_update: None,
             ask_user_question_timeout_enabled: None,
             subagent_model_inheritance: crate::settings::FeatureOverrideState::new(
@@ -1588,7 +1582,6 @@ impl AppView {
             session_recap_available: false,
             shell_feedback_trace_offer: false,
             feedback_trace_choice_latched: false,
-            tutorial: None,
             dashboard: None,
             dashboard_return: None,
             dashboard_persisted: None,
@@ -2295,17 +2288,6 @@ impl AppView {
                     | MouseEventKind::Moved
             );
             if is_mouse_action {}
-        }
-        if let Some(tutorial) = self.tutorial.as_mut()
-            && matches!(ev, Event::Key(_) | Event::Mouse(_) | Event::Paste(_))
-        {
-            match crate::views::tutorial::handle_tutorial_input(ev, tutorial) {
-                crate::views::tutorial::TutorialOutcome::Closed => {
-                    self.tutorial = None;
-                }
-                crate::views::tutorial::TutorialOutcome::Consumed => {}
-            }
-            return InputOutcome::Changed;
         }
         let zdr_blocked = self.is_zdr_blocked();
         let has_access = self.has_access();
@@ -4229,686 +4211,9 @@ impl AppView {
     }
     fn draw_inner(&mut self, terminal: &mut PagerTerminal) {
         self.resync_announcement_slash_gate_on_divergence();
-        if self.screen_mode.is_minimal() {
-            if let Some(hooks) = crate::minimal_hook::hooks() {
-                (hooks.draw)(self, terminal);
-            }
-            return;
+        if let Some(hooks) = crate::minimal_hook::hooks() {
+            (hooks.draw)(self, terminal);
         }
-        if self.welcome_on_auth_url
-            && !matches!(
-                (&self.active_view, &self.auth_state),
-                (ActiveView::Welcome, AuthState::Authenticating { .. })
-            )
-        {
-            self.welcome_on_auth_url = false;
-            if crate::terminal::terminal_context()
-                .hyperlink_capabilities()
-                .osc22_cursor
-            {
-                xai_grok_shell::util::with_locked_stderr(|stderr| {
-                    let _ = crossterm::execute!(stderr, crate::terminal::SetDefaultCursor);
-                });
-            }
-        }
-        self.sync_native_selection_mouse();
-        if let ActiveView::Agent(id) = self.active_view
-            && let Some(agent) = self.agents.get_mut(&id)
-        {
-            agent.reconcile_dock_before_paint();
-        }
-        self.maybe_trigger_small_screen_tip();
-        self.maybe_trigger_ssh_wrap_tip();
-        let compact = self.appearance.prompt.compact;
-        let zdr_blocked_for_draw = self.is_zdr_blocked();
-        let has_access = self.has_access();
-        let privacy_banner = self.privacy_banner_should_show();
-        let voice_available = self.voice_available();
-        let voice_on_surface = self.voice_target_on_active_surface();
-        let voice_listening = voice_on_surface && self.voice_listening();
-        let voice_interim = voice_on_surface
-            .then(|| self.voice_interim().map(str::to_owned))
-            .flatten();
-        let scroll_debug_panel = self.scroll_debug_panel();
-        let dev_fps_rows = self.dev_fps_rows();
-        let fps_overlay = self.fps_hud.overlay(dev_fps_rows);
-        let foreign_resume_hint = self.foreign_resume_hint().cloned();
-        let privacy_banner_agent = self.privacy_banner_should_show()
-            && !crate::views::announcements::has_critical_session_announcement(
-                &self.active_announcements,
-                &self.hidden_announcement_ids,
-            );
-        let agent_mouse_pos = self.last_mouse_pos;
-        let status_line_frame = self.status_line_frame();
-        let welcome_mode = self.home_session().map(|home| {
-            (
-                home.plan_mode_pending.unwrap_or(home.plan_mode_active),
-                home.session.is_yolo(),
-                home.session.is_auto(),
-            )
-        });
-        let welcome_default_yolo = self.default_yolo;
-        let welcome_auto_gate = self.auto_mode_gate;
-        let Self {
-            active_view,
-            agents,
-            registry,
-            scratch,
-            cursor,
-            pending_action,
-            pending_notification_escapes,
-            ..
-        } = self;
-        let notif_escapes = pending_notification_escapes.take();
-        let pending_hint = pending_action
-            .as_ref()
-            .filter(|p| !p.expired())
-            .and_then(|p| {
-                p.label
-                    .map(|label| crate::views::shortcuts_bar::PendingHint {
-                        shortcut: p.shortcut,
-                        label,
-                    })
-            });
-        let fps_frame_started = fps_overlay.as_ref().map(|_| std::time::Instant::now());
-        crate::render::draw::draw_frame(
-            terminal,
-            cursor,
-            crate::terminal::terminal_context(),
-            |f, link_spans| {
-                let full_area = f.area();
-                let tracing_height = 0u16;
-                #[allow(unused_variables)]
-                let (tracing_area, view_area) =
-                    if tracing_height > 0 && tracing_height < full_area.height {
-                        let tracing = ratatui::layout::Rect {
-                            x: full_area.x,
-                            y: full_area.y,
-                            width: full_area.width,
-                            height: tracing_height,
-                        };
-                        let view = ratatui::layout::Rect {
-                            x: full_area.x,
-                            y: full_area.y + tracing_height,
-                            width: full_area.width,
-                            height: full_area.height.saturating_sub(tracing_height),
-                        };
-                        (Some(tracing), view)
-                    } else if tracing_height >= full_area.height {
-                        let tracing = full_area;
-                        (Some(tracing), ratatui::layout::Rect::default())
-                    } else {
-                        (None, full_area)
-                    };
-                if view_area.height > 0 {
-                    match *active_view {
-                        ActiveView::Welcome => {
-                            let mut flags_vec: Vec<crate::views::prompt_widget::PromptFlag<'_>> =
-                                Vec::new();
-                            let theme = crate::theme::Theme::current();
-                            match welcome_mode {
-                                Some((true, _, _)) => {
-                                    flags_vec.push(crate::views::prompt_widget::PromptFlag {
-                                        text: "plan",
-                                        color: Some(theme.accent_plan),
-                                        bold: false,
-                                    });
-                                }
-                                Some((false, true, _)) => {
-                                    flags_vec.push(crate::views::prompt_widget::PromptFlag {
-                                        text: "always-approve",
-                                        color: None,
-                                        bold: false,
-                                    });
-                                }
-                                Some((false, false, true)) if welcome_auto_gate => {
-                                    flags_vec.push(crate::views::prompt_widget::PromptFlag {
-                                        text: crate::app::actions::PermissionLabel::Auto
-                                            .display_name(),
-                                        color: Some(theme.accent_system),
-                                        bold: false,
-                                    });
-                                }
-                                None if welcome_default_yolo => {
-                                    flags_vec.push(crate::views::prompt_widget::PromptFlag {
-                                        text: "always-approve",
-                                        color: None,
-                                        bold: false,
-                                    });
-                                }
-                                _ => {}
-                            }
-                            if !self.welcome_prompt.text().is_empty() {
-                                self.welcome_tip_typing_dismissed = true;
-                            }
-                            let tip = if self.welcome_tip_typing_dismissed {
-                                None
-                            } else {
-                                self.tip.as_deref()
-                            };
-                            let model_name_base =
-                                self.models.current_model_name().unwrap_or_default();
-                            let model_name = match self.models.reasoning_effort {
-                                Some(eff) => format!("{model_name_base} ({eff})"),
-                                None => model_name_base,
-                            };
-                            let model_notice = self.models.current_notice();
-                            let hero_cta = crate::views::announcements::promo_cta(
-                                &self.active_announcements,
-                                &self.hidden_announcement_ids,
-                            );
-                            let hero_announcement = hero_cta
-                                .map(|(owner, _, _)| owner)
-                                .or_else(|| {
-                                    crate::views::announcements::first_session_announcement(
-                                        &self.active_announcements,
-                                        &self.hidden_announcement_ids,
-                                    )
-                                })
-                                .or(self.announcement.as_ref());
-                            let welcome_params = crate::views::welcome::WelcomeRenderParams {
-                                prompt_focus: if self.welcome_prompt_focused {
-                                    WelcomePromptFocus::Focused
-                                } else {
-                                    WelcomePromptFocus::Unfocused
-                                },
-                                cwd: &self.cwd,
-                                auth_state: &self.auth_state,
-                                trust_state: &self.trust_state,
-                                consent_state: &self.consent_state,
-                                consent_hover_link: self.welcome_consent_hover_link,
-                                login_label: self.login_label.as_deref(),
-                                auth_code_input: self.auth_code_input.text(),
-                                auth_code_cursor_byte: self.auth_code_input.cursor_byte(),
-                                clipboard_delivery: self.auth_clipboard_delivery,
-                                show_raw_url: self.auth_show_raw_url,
-                                announcement: hero_announcement,
-                                tip,
-                                model_name: &model_name,
-                                model_notice: model_notice.as_ref(),
-                                flags: &flags_vec,
-                                selected: self.welcome_menu_index,
-                                team_name: self.team_name.as_deref(),
-                                has_access,
-                                has_claude_import: self.has_claude_import,
-                                mouse_pos: self.last_mouse_pos,
-                                is_zdr_blocked: zdr_blocked_for_draw,
-                                session_picker: self.session_picker_entries.as_deref(),
-                                session_picker_loading:
-                                    crate::views::session_picker::loading_spinner_active(
-                                        self.session_picker_entries.as_deref(),
-                                        self.session_picker_source_filter,
-                                        self.session_picker_loading,
-                                        &self.session_picker_lanes,
-                                    ),
-                                compact,
-                                pending_hint,
-                                startup_warnings: &self.startup_warnings,
-                                pending_update_version: self.pending_update_version.as_deref(),
-                                foreign_resume_hint: foreign_resume_hint.as_ref(),
-                                session_picker_content_results: self
-                                    .session_picker_content_results
-                                    .as_deref(),
-                                session_picker_content_loading: self.session_picker_content_loading,
-                                session_picker_entries_query: self
-                                    .session_picker_entries_query
-                                    .as_deref(),
-                                welcome_tick: self.welcome_tick,
-                                gate: self.gate.as_ref(),
-                                subscription_tier: self.subscription_tier.as_deref(),
-                                session_picker_grouped: self.session_picker_grouped,
-                                session_picker_source_filter: self.session_picker_source_filter,
-                                session_picker_pending_delete: self
-                                    .session_picker_pending_delete
-                                    .is_some(),
-                                chat_mode: self.chat_mode,
-                                credit_balance: self.credit_balance.as_ref(),
-                                auto_topup: self.auto_topup.as_ref(),
-                                usage_visible: self.usage_visible,
-                                is_api_key_auth: self.is_api_key_auth,
-                                changelog_bullets: &self.changelog_bullets,
-                                changelog_has_full_notes: self.changelog_markdown.is_some(),
-                                welcome_announcement_expanded: self.welcome_announcement.expanded,
-                                upgrade_cta: hero_cta.map(|(_owner, label, _)| label),
-                                privacy_banner,
-                                #[cfg(feature = "local-workspace")]
-                                workspace_mode: self.welcome_workspace_mode,
-                                #[cfg(feature = "local-workspace")]
-                                workspace_mode_startup_locked: self.local_workspace_startup_locked,
-                                #[cfg(feature = "local-workspace")]
-                                workspace_mode_ack_pending: self
-                                    .welcome_local_workspace_ack_pending,
-                            };
-                            let result = crate::views::welcome::render_welcome(
-                                view_area,
-                                f.buffer_mut(),
-                                &welcome_params,
-                                &mut self.welcome_prompt,
-                                &mut self.session_picker_state,
-                            );
-                            self.welcome_menu_rects = result.menu_rects;
-                            self.welcome_show_changelog_action = result.changelog_action_present;
-                            self.welcome_prompt_rect = result.prompt_rect;
-                            self.welcome_import_banner_rect = result.import_banner_rect;
-                            self.welcome_auth_url_rect = result.auth_url_rect;
-                            self.welcome_auth_fallback_rect = result.auth_fallback_rect;
-                            self.welcome_refresh_rect = result.refresh_rect;
-                            self.welcome_gate_url_rect = result.gate_url_rect;
-                            self.welcome_consent_link_rects = result.consent_link_rects;
-                            if self.welcome_consent_link_rects.is_empty() {
-                                self.welcome_consent_hover_link = None;
-                            }
-                            record_consent_paint(
-                                &mut self.consent_state,
-                                result.consent_legibility,
-                            );
-                            self.welcome_upgrade_cta_rect = result.upgrade_cta_rect;
-                            self.welcome_privacy_banner_opt_in_rect =
-                                result.privacy_banner_opt_in_rect;
-                            self.welcome_privacy_banner_opt_out_rect =
-                                result.privacy_banner_opt_out_rect;
-                            self.welcome_privacy_banner_terms_rect =
-                                result.privacy_banner_terms_rect;
-                            self.welcome_privacy_banner_policy_rect =
-                                result.privacy_banner_policy_rect;
-                            #[cfg(feature = "local-workspace")]
-                            {
-                                self.welcome_workspace_mode_rects = result.workspace_mode_rects;
-                            }
-                            self.welcome_changelog_cta_rect = result.changelog_cta_rect;
-                            if let Some((ref msg, _)) = self.welcome_toast {
-                                crate::views::welcome::paint_welcome_toast(
-                                    f.buffer_mut(),
-                                    view_area,
-                                    msg,
-                                    self.welcome_prompt_rect,
-                                );
-                            }
-                            self.welcome_announcement.truncated = result.announcement_truncated;
-                            self.welcome_announcement.rect = result.announcement_rect;
-                            self.session_picker_state.hit_areas = result.session_picker_hit_areas;
-                            if let Some(modal) = self.import_claude_modal.as_mut() {
-                                let theme = crate::theme::Theme::current();
-                                crate::views::import_claude_modal::render_import_claude_modal(
-                                    f.buffer_mut(),
-                                    view_area,
-                                    modal,
-                                    &theme,
-                                    compact,
-                                );
-                            }
-                            if let Some(dialog) = self.new_worktree_dialog.as_ref() {
-                                crate::views::new_worktree_dialog::render_new_worktree_dialog(
-                                    view_area,
-                                    f.buffer_mut(),
-                                    dialog,
-                                );
-                            }
-                            if let Some(crate::views::modal::ActiveModal::DocViewer {
-                                ref title,
-                                ref content,
-                                ref mut scroll,
-                                ref mut window,
-                                ref mut cached_lines,
-                                ..
-                            }) = self.welcome_doc_viewer
-                            {
-                                let theme = crate::theme::Theme::current();
-                                crate::views::modal::render_doc_viewer_overlay(
-                                    f.buffer_mut(),
-                                    view_area,
-                                    window,
-                                    title,
-                                    content,
-                                    scroll,
-                                    cached_lines,
-                                    compact,
-                                    &theme,
-                                );
-                            }
-                            if !has_access && !self.access_gate_shown_logged {
-                                self.access_gate_shown_logged = true;
-                                xai_grok_telemetry::session_ctx::log_event(xai_grok_telemetry::events::SuperGrokUpsellShown {
-                                    source: xai_grok_telemetry::events::SuperGrokUpsell::WelcomeScreen,
-                                    auth_method: self
-                                        .login_method_id
-                                        .as_ref()
-                                        .map(|id| id.0.to_string()),
-                                });
-                            }
-                            if let Some(tutorial) = self.tutorial.as_mut() {
-                                crate::views::tutorial::render_tutorial(
-                                    f.buffer_mut(),
-                                    view_area,
-                                    tutorial,
-                                    compact,
-                                );
-                            }
-                            if let Some(fps) = &fps_overlay {
-                                fps.render(full_area, f.buffer_mut());
-                            }
-                            if let Some(panel) = &scroll_debug_panel {
-                                panel.render(full_area, f.buffer_mut());
-                            }
-                            let has_cloud_modal = false;
-                            let has_remote_modal = false;
-                            let cursor =
-                                if has_cloud_modal || has_remote_modal || self.tutorial.is_some() {
-                                    None
-                                } else {
-                                    result.cursor_pos
-                                };
-                            let on_url = self.welcome_auth_url_rect.as_ref().is_some_and(|r| {
-                                matches!(self.auth_state, AuthState::Authenticating { .. })
-                                    && self.last_mouse_pos.is_some_and(|(mx, my)| {
-                                        mx >= r.x
-                                            && mx < r.x + r.width
-                                            && my >= r.y
-                                            && my < r.y + r.height
-                                    })
-                            });
-                            let mut post_flush = result.post_flush_escapes;
-                            if crate::terminal::terminal_context()
-                                .hyperlink_capabilities()
-                                .osc22_cursor
-                                && on_url != self.welcome_on_auth_url
-                            {
-                                use crossterm::Command;
-                                let mut buf = String::new();
-                                if on_url {
-                                    let _ = crate::terminal::SetPointerCursor.write_ansi(&mut buf);
-                                } else {
-                                    let _ = crate::terminal::SetDefaultCursor.write_ansi(&mut buf);
-                                }
-                                match post_flush.as_mut() {
-                                    Some(existing) => existing.append_plain(&buf),
-                                    None => {
-                                        post_flush =
-                                            Some(crate::terminal::overlay::PostFlush::plain(buf));
-                                    }
-                                }
-                            }
-                            self.welcome_on_auth_url = on_url;
-                            return (cursor, post_flush);
-                        }
-                        ActiveView::Agent(id) => {
-                            let overlay_focused = false;
-                            let overlay_active = self
-                                .dashboard
-                                .as_ref()
-                                .is_some_and(|d| d.attached_agent == Some(id));
-                            let position: Option<(usize, usize)> = if overlay_active
-                                && let Some(d) = self.dashboard.as_ref()
-                            {
-                                let order = crate::views::dashboard::overlay_cycle_order(d, agents);
-                                order
-                                    .iter()
-                                    .position(|i| *i == id)
-                                    .map(|idx| (idx + 1, order.len()))
-                            } else {
-                                None
-                            };
-                            let overlay_title = overlay_active
-                                .then(|| {
-                                    agents
-                                        .get(&id)
-                                        .and_then(crate::views::session_title::named_title)
-                                })
-                                .flatten();
-                            let overlay_header = crate::app::agent_view::OverlayHeader {
-                                title: overlay_title.as_deref(),
-                                position,
-                            };
-                            if let Some(d) = self.dashboard.as_mut()
-                                && d.peek_viewport.is_some()
-                            {
-                                d.restore_peek_viewport(agents);
-                            }
-                            if let Some(agent) = agents.get_mut(&id) {
-                                let announcement_banner_h =
-                                    crate::views::announcements::session_banner_height(
-                                        &self.active_announcements,
-                                        &self.hidden_announcement_ids,
-                                    );
-                                let privacy_banner = privacy_banner_agent;
-                                let show_session_tip = !privacy_banner
-                                    && self.tip.is_some()
-                                    && agent.should_show_tip();
-                                let has_mode_banner = agent.mode_switch_banner.is_some();
-                                let banner_height = if privacy_banner {
-                                    crate::views::privacy_banner::MIN_HEIGHT
-                                } else if has_mode_banner {
-                                    1
-                                } else if announcement_banner_h > 0 {
-                                    announcement_banner_h
-                                } else if show_session_tip {
-                                    1
-                                } else {
-                                    0
-                                };
-                                let result = agent.draw(
-                                    view_area,
-                                    f.buffer_mut(),
-                                    registry,
-                                    scratch,
-                                    pending_hint,
-                                    overlay_focused,
-                                    crate::app::agent_view::BannerSlotParams {
-                                        height: banner_height,
-                                        announcements: &self.active_announcements,
-                                        hidden_ids: &self.hidden_announcement_ids,
-                                        privacy_banner,
-                                        mouse_pos: agent_mouse_pos,
-                                        tip: if show_session_tip {
-                                            self.tip.as_deref()
-                                        } else {
-                                            None
-                                        },
-                                    },
-                                    overlay_active,
-                                    link_spans,
-                                    AppRenderParams {
-                                        voice_available,
-                                        voice_listening,
-                                        voice_interim: voice_interim.as_deref(),
-                                        status_line: status_line_frame.clone(),
-                                        workspace_dashboard_enabled: self
-                                            .workspace_dashboard_enabled,
-                                        overlay_header,
-                                        overlay_stop_label: None,
-                                    },
-                                );
-                                if let Some(modal) = self.import_claude_modal.as_mut() {
-                                    let theme = crate::theme::Theme::current();
-                                    crate::views::import_claude_modal::render_import_claude_modal(
-                                        f.buffer_mut(),
-                                        view_area,
-                                        modal,
-                                        &theme,
-                                        compact,
-                                    );
-                                }
-                                if let Some(tutorial) = self.tutorial.as_mut() {
-                                    crate::views::tutorial::render_tutorial(
-                                        f.buffer_mut(),
-                                        view_area,
-                                        tutorial,
-                                        compact,
-                                    );
-                                }
-                                if let Some(fps) = &fps_overlay {
-                                    fps.render(full_area, f.buffer_mut());
-                                }
-                                if let Some(panel) = &scroll_debug_panel {
-                                    panel.render(full_area, f.buffer_mut());
-                                }
-                                let (cursor_pos, post_flush) = result;
-                                let has_cloud = false;
-                                let has_remote_modal = false;
-                                if has_cloud
-                                    || has_remote_modal
-                                    || self.import_claude_modal.is_some()
-                                    || self.tutorial.is_some()
-                                {
-                                    link_spans.clear();
-                                }
-                                let cursor =
-                                    if has_cloud || has_remote_modal || self.tutorial.is_some() {
-                                        None
-                                    } else {
-                                        cursor_pos
-                                    };
-                                return (cursor, Self::merge_escapes(notif_escapes, post_flush));
-                            }
-                        }
-                        ActiveView::AgentDashboard => {
-                            if let Some(dashboard) = self.dashboard.as_mut() {
-                                dashboard.voice_listening = voice_listening;
-                                dashboard.voice_interim = voice_interim.clone();
-                                if let Some(id) = dashboard.attached_agent
-                                    && !agents.contains_key(&id)
-                                {
-                                    dashboard.close_popup();
-                                    if dashboard.error_toast.is_none() {
-                                        dashboard.error_toast = Some(format!(
-                                            "{} Session closed",
-                                            crate::glyphs::check_mark()
-                                        ));
-                                    }
-                                }
-                                let dashboard_roster: &[crate::app::roster::RosterEntry] =
-                                    if self.leader_mode {
-                                        &self.leader_roster
-                                    } else {
-                                        &self.dashboard_local_sessions
-                                    };
-                                let dash_upgrade_cta = crate::views::announcements::promo_cta(
-                                    &self.active_announcements,
-                                    &self.hidden_announcement_ids,
-                                )
-                                .map(|(owner, label, _)| {
-                                    crate::views::dashboard::HeaderUpgradeCta {
-                                        label,
-                                        pinned: !crate::views::announcements::is_dismissible(owner),
-                                        caption: crate::views::announcements::usable_cta_caption(
-                                            owner,
-                                        ),
-                                    }
-                                });
-                                let workspace_rows =
-                                    crate::app::workspace_sync::WorkspaceRowSource::capture(
-                                        agents,
-                                        &self.workspace_membership,
-                                        self.home_session_agent,
-                                        self.workspace_dashboard_enabled,
-                                    );
-                                let dash_cursor = crate::views::dashboard::render_dashboard(
-                                    f.buffer_mut(),
-                                    view_area,
-                                    dashboard,
-                                    agents,
-                                    registry,
-                                    pending_hint,
-                                    dashboard_roster,
-                                    self.workspace_dashboard_enabled,
-                                    workspace_rows.inputs(),
-                                    self.dashboard_session_picker.as_mut(),
-                                    self.dashboard_sessions_loading,
-                                    dash_upgrade_cta,
-                                    self.credit_balance.as_ref(),
-                                );
-                                let (popup_cursor, popup_post_flush, drawn_popup_agent) =
-                                    if let Some(agent_id) = dashboard.attached_agent {
-                                        let theme = crate::theme::Theme::current();
-                                        let popup_area =
-                                            crate::views::dashboard::popup_rect(view_area);
-                                        let title = agents
-                                            .get(&agent_id)
-                                            .map(crate::views::session_title::entry_title)
-                                            .unwrap_or_else(|| "(session)".to_string());
-                                        let (cursor, post_flush, drawn) =
-                                            crate::views::dashboard::render_popup_overlay(
-                                                f.buffer_mut(),
-                                                popup_area,
-                                                &theme,
-                                                &title,
-                                                dashboard,
-                                                |inner, buf| {
-                                                    if let Some(agent) = agents.get_mut(&agent_id) {
-                                                        agent
-                                                    .draw(
-                                                        inner,
-                                                        buf,
-                                                        registry,
-                                                        scratch,
-                                                        None,
-                                                        false,
-                                                        crate::app::agent_view::BannerSlotParams::none(),
-                                                        false,
-                                                        link_spans,
-                                                        AppRenderParams {
-                                                            workspace_dashboard_enabled: self
-                                                                .workspace_dashboard_enabled,
-                                                            ..Default::default()
-                                                        },
-                                                    )
-                                                    } else {
-                                                        (None, None)
-                                                    }
-                                                },
-                                            );
-                                        (cursor, post_flush, drawn.then_some(agent_id))
-                                    } else {
-                                        (None, None, None)
-                                    };
-                                let stale_clears =
-                                    Self::dashboard_stale_image_clears(agents, drawn_popup_agent);
-                                let popup_post_flush =
-                                    Self::merge_post_flush(stale_clears, popup_post_flush);
-                                let tutorial_open = self.tutorial.is_some();
-                                if let Some(tutorial) = self.tutorial.as_mut() {
-                                    crate::views::tutorial::render_tutorial(
-                                        f.buffer_mut(),
-                                        view_area,
-                                        tutorial,
-                                        compact,
-                                    );
-                                }
-                                if let Some(fps) = &fps_overlay {
-                                    fps.render(full_area, f.buffer_mut());
-                                }
-                                if let Some(panel) = &scroll_debug_panel {
-                                    panel.render(full_area, f.buffer_mut());
-                                }
-                                let cursor = if tutorial_open {
-                                    None
-                                } else if dashboard.attached_agent.is_some() {
-                                    popup_cursor
-                                } else {
-                                    dash_cursor
-                                };
-                                return (
-                                    cursor,
-                                    Self::merge_escapes(notif_escapes, popup_post_flush),
-                                );
-                            }
-                        }
-                    }
-                }
-                if let Some(fps) = &fps_overlay {
-                    fps.render(full_area, f.buffer_mut());
-                }
-                if let Some(panel) = &scroll_debug_panel {
-                    panel.render(full_area, f.buffer_mut());
-                }
-                (None, Self::merge_escapes(notif_escapes, None))
-            },
-        );
-        if let Some(started) = fps_frame_started {
-            self.fps_hud.record(started.elapsed());
-        }
-        self.log_announcement_cta_impressions();
-        self.maybe_evict_offscreen_caches();
     }
     /// Log [`xai_grok_telemetry::events::AnnouncementCtaShown`] for each surface whose CTA button is painted this frame.
     /// (Armed hit rect, not covered by a frame occluder: the click/OSC 8 truth the impression pairs with.)
@@ -5032,7 +4337,6 @@ impl AppView {
             || self.import_claude_modal.is_some()
             || self.new_worktree_dialog.is_some()
             || self.welcome_doc_viewer.is_some()
-            || self.tutorial.is_some()
             || matches!(self.active_view, ActiveView::AgentDashboard
                 if self.dashboard.as_ref().is_some_and(|d| d.shortcuts_modal.is_some() || d.usage_modal.is_some()))
             || matches!(self.active_view, ActiveView::AgentDashboard
@@ -5060,139 +4364,6 @@ impl AppView {
     /// One-shot small-screen `/compact-mode` tip trigger, run at the top of every `draw`.
     /// An out-of-band (or user-compact-on) first measure consumes the one-shot, so later resizes can never re-trigger.
     /// The show gate would refuse it anyway, and spending the run's only evaluation on an invisible frame would kill the hint for the run.
-    pub(crate) fn maybe_trigger_small_screen_tip(&mut self) {
-        if self.small_screen_tip_evaluated {
-            return;
-        }
-        let ActiveView::Agent(id) = self.active_view else {
-            return;
-        };
-        let Some(agent) = self.agents.get(&id) else {
-            return;
-        };
-        if agent.terminal_size_stale || agent.last_terminal_size == (0, 0) {
-            return;
-        }
-        if !crate::tips::small_screen::small_screen_band_contains(agent.last_terminal_size.1)
-            || self.current_ui.compact_mode
-        {
-            self.small_screen_tip_evaluated = true;
-            return;
-        }
-        if !agent.ephemeral_tip_can_render() {
-            return;
-        }
-        self.small_screen_tip_evaluated = true;
-        super::dispatch::show_small_screen_tip(self);
-    }
-    /// One-shot SSH `grok wrap` tip trigger, run at the top of every `draw` right after [`Self::maybe_trigger_small_screen_tip`].
-    /// The welcome screen has no ephemeral-tip row, so the first stable agent-view draw is the earliest surface that can paint a session-load tip.
-    /// Reads the live environment (cached statics) and delegates to the injectable inner so tests never depend on the host's SSH shape.
-    pub(crate) fn maybe_trigger_ssh_wrap_tip(&mut self) {
-        if self.ssh_wrap_tip_evaluated {
-            return;
-        }
-        static ENV_RECOMMENDS_WRAP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let env_recommends_wrap = *ENV_RECOMMENDS_WRAP.get_or_init(|| {
-            let ctx = crate::terminal::terminal_context();
-            crate::diagnostics::ssh_wrap_hint(
-                ctx.is_ssh,
-                crate::diagnostics::probes::osc52_sink_active(),
-                ctx.is_official_vscode_remote,
-            )
-            .is_some()
-        });
-        self.maybe_trigger_ssh_wrap_tip_inner(env_recommends_wrap);
-    }
-    /// The environment gates are process-constant, so a failing verdict consumes the one-shot.
-    /// A busy tip slot defers instead of replacing.
-    /// Both session-load tips can qualify on the same first draw, and replacing would burn the other tip's once-per-session show.
-    pub(crate) fn maybe_trigger_ssh_wrap_tip_inner(&mut self, env_recommends_wrap: bool) {
-        if self.ssh_wrap_tip_evaluated {
-            return;
-        }
-        let ActiveView::Agent(id) = self.active_view else {
-            return;
-        };
-        let Some(agent) = self.agents.get(&id) else {
-            return;
-        };
-        if agent.terminal_size_stale || agent.last_terminal_size == (0, 0) {
-            return;
-        }
-        if !env_recommends_wrap {
-            self.ssh_wrap_tip_evaluated = true;
-            return;
-        }
-        if !agent.ephemeral_tip_can_render() || agent.ephemeral_tip.is_active() {
-            return;
-        }
-        self.ssh_wrap_tip_evaluated = true;
-        super::dispatch::show_ssh_wrap_tip(self);
-    }
-    /// Whether the clipboard-image tip may poll right now: the single in-window gate.
-    /// Outside it the poll touches the pasteboard ZERO times.
-    /// Cooldown is part of the gate so a recently-fired tip suppresses even the cheap changeCount read.
-    fn clipboard_tip_in_poll_window(&self, now: std::time::Instant) -> bool {
-        self.contextual_hints.image_input
-            && crate::clipboard::clipboard_image_probe_supported()
-            && !self.clipboard_focus_tip.in_cooldown(now)
-            && self.notification_service.focus_tracker.is_focused()
-            && match self.active_view {
-                ActiveView::Agent(id) => self
-                    .agents
-                    .get(&id)
-                    .is_some_and(AgentView::clipboard_image_tip_eligible),
-                _ => false,
-            }
-    }
-    /// Never from a timer and never by forcing `needs_animation`, so an idle/hibernating/unfocused app polls zero times.
-    /// In-window it does at most one cheap `changeCount` read per `POLL_INTERVAL`.
-    /// It pays for the heavier type classification ONLY on a changeCount delta.
-    pub(crate) fn poll_clipboard_focus_tip(&mut self) -> bool {
-        let now = std::time::Instant::now();
-        if !self.clipboard_tip_in_poll_window(now) {
-            return false;
-        }
-        let outcome = self.clipboard_focus_tip.poll(
-            now,
-            crate::clipboard::clipboard_change_count,
-            crate::tips::clipboard_focus::run_clipboard_check,
-        );
-        match outcome {
-            Some(outcome) => self.apply_clipboard_probe(outcome, now),
-            None => false,
-        }
-    }
-    /// Decide and show for a probe outcome, committing the cooldown/dedup only when the show actually lands.
-    /// Split out so the show/commit logic is unit-testable with a synthetic [`CheckOutcome`] (the native probe reads real hardware).
-    fn apply_clipboard_probe(
-        &mut self,
-        outcome: crate::tips::clipboard_focus::CheckOutcome,
-        now: std::time::Instant,
-    ) -> bool {
-        if !self.clipboard_focus_tip.should_fire(&outcome, now) {
-            return false;
-        }
-        let ActiveView::Agent(id) = self.active_view else {
-            return false;
-        };
-        let Some(agent) = self.agents.get_mut(&id) else {
-            return false;
-        };
-        if agent.show_ephemeral_tip(
-            crate::tips::clipboard_focus::clipboard_image_tip(),
-            &mut self.tip_seen_counts,
-        ) {
-            self.clipboard_focus_tip.note_fired(&outcome, now);
-            xai_grok_telemetry::session_ctx::log_event(xai_grok_telemetry::events::ContextualTip {
-                tip: xai_grok_telemetry::events::ContextualTipKind::ImageInput,
-                action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-            });
-            return true;
-        }
-        false
-    }
     /// Advance animation timers and drain tracing channel.
     /// Called at a fixed rate (~30fps) from the event loop.
     /// Produces redraws when there are running entries with animated accents.
@@ -5200,7 +4371,6 @@ impl AppView {
         self.fps_hud.note_tick();
         let mut needs_redraw = false;
         needs_redraw |= self.minimal_state.needs_frames();
-        needs_redraw |= self.poll_clipboard_focus_tip();
         if matches!(self.active_view, ActiveView::Welcome) {
             self.welcome_tick = self.welcome_tick.wrapping_add(1);
             if let Some(expires_at) = self.welcome_toast.as_ref().map(|(_, at)| *at) {
@@ -5262,7 +4432,6 @@ impl AppView {
             for child_view in agent.subagent_views.values_mut() {
                 needs_redraw |= child_view.scrollback.tick();
                 needs_redraw |= child_view.tick_toast();
-                needs_redraw |= child_view.tick_ephemeral_tip();
                 needs_redraw |= child_view.tick_mode_banner();
                 needs_redraw |= child_view.tick_selection_highlight();
                 needs_redraw |= child_view.tick_drag_autoscroll();
@@ -5335,27 +4504,8 @@ impl AppView {
             needs_redraw |= agent.prompt.history_search.poll();
             needs_redraw |= agent.poll_scrollback_search();
             needs_redraw |= agent.tick_toast();
-            if !self.export_copy_slash_used
-                && let Some(child_sid) = agent.active_subagent.clone()
-                && let Some(child_view) = agent.subagent_views.get_mut(&child_sid)
-            {
-                if child_view.tick_export_copy_detector() {
-                    needs_redraw |= super::dispatch::present_export_copy_tip(
-                        child_view,
-                        &mut self.tip_seen_counts,
-                        self.contextual_hints.export_copy,
-                    );
-                }
-            } else if !self.export_copy_slash_used && agent.tick_export_copy_detector() {
-                needs_redraw |= super::dispatch::present_export_copy_tip(
-                    agent,
-                    &mut self.tip_seen_counts,
-                    self.contextual_hints.export_copy,
-                );
-            }
             needs_redraw |= agent.tick_extensions_result_notice();
             needs_redraw |= agent.tick_memory_modal_status();
-            needs_redraw |= agent.tick_ephemeral_tip();
             needs_redraw |= agent.tick_mode_banner();
             needs_redraw |= agent.tick_selection_highlight();
             needs_redraw |= agent.tick_drag_autoscroll();
@@ -5624,7 +4774,6 @@ impl AppView {
                         .as_ref()
                         .is_some_and(|m| m.result_notice.is_some() || m.needs_spinner_tick())
                     || agent.memory_modal_status_needs_tick()
-                    || agent.ephemeral_tip_needs_tick()
                     || agent.mode_switch_banner.is_some()
                     || agent.has_drag_autoscroll()
                     || agent.selection_created_at.is_some()
@@ -5654,7 +4803,6 @@ impl AppView {
                     )
                     || agent.subagent_views.iter().any(|(sid, child)| {
                         child.toast.is_some()
-                            || child.ephemeral_tip_needs_tick()
                             || child.mode_switch_banner.is_some()
                             || child.has_drag_autoscroll()
                             || child.selection_created_at.is_some()

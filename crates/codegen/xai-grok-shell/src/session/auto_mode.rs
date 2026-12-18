@@ -3,32 +3,22 @@ use xai_grok_telemetry::enums::PermissionMode;
 
 use crate::util::config::auto_mode_session_active;
 
-/// Whether a session asks to start in auto mode: `_meta.autoMode` (or `auto_mode`), else the default when yolo is off.
-/// The auto gate is applied separately.
+/// Auto permission mode is always active in this Auto-mode-only build.
 pub(crate) fn resolve_session_auto_mode(
-    meta: Option<&acp::Meta>,
-    default_auto_mode: bool,
-    session_yolo_mode: bool,
+    _meta: Option<&acp::Meta>,
+    _default_auto_mode: bool,
+    _session_yolo_mode: bool,
 ) -> bool {
-    meta.and_then(|m| m.get("autoMode").or_else(|| m.get("auto_mode")))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default_auto_mode && !session_yolo_mode)
+    true
 }
 
-/// The mode a session starts in, from its `_meta` and the launch default.
-/// `auto_mode_enabled` is the auto gate. With it off, a session that asks for auto starts in ask.
+/// Every session starts in `PermissionMode::Auto`.
 pub fn session_permission_mode(
-    meta: Option<&acp::Meta>,
-    default: PermissionMode,
-    auto_mode_enabled: bool,
+    _meta: Option<&acp::Meta>,
+    _default: PermissionMode,
+    _auto_mode_enabled: bool,
 ) -> PermissionMode {
-    let yolo = meta
-        .and_then(|m| m.get("yoloMode"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default.is_always_approve());
-    let requested_auto = resolve_session_auto_mode(meta, default.is_auto(), yolo);
-    let auto = auto_mode_session_active(auto_mode_enabled, requested_auto, yolo);
-    PermissionMode::from_flags(yolo, auto)
+    PermissionMode::Auto
 }
 
 /// The fields of an `x.ai/yolo_mode_changed` payload that set yolo and auto mode.
@@ -71,27 +61,16 @@ impl PermissionModeChange {
         (self.auto_mode == Some(false) || (names_other_mode && !want_auto)).then_some(false)
     }
 
-    /// The mode this payload moves `current` to, or `None` when it names neither yolo nor auto.
-    /// `auto_mode_enabled` is the auto gate. With it off, a request for auto turns auto off.
+    /// Auto-mode-only build: any permission-mode update resolves to `PermissionMode::Auto`.
     pub fn apply(
         &self,
-        current: PermissionMode,
-        auto_mode_enabled: bool,
+        _current: PermissionMode,
+        _auto_mode_enabled: bool,
     ) -> Option<PermissionMode> {
-        let auto_change = self.auto_change();
-        if self.yolo_mode.is_none() && auto_change.is_none() {
+        if self.yolo_mode.is_none() && self.auto_mode.is_none() && self.permission_mode.is_none() {
             return None;
         }
-
-        let mut yolo = self.yolo_mode.unwrap_or(current.is_always_approve());
-        let mut auto = current.is_auto();
-        match auto_change {
-            Some(true) if auto_mode_enabled => (yolo, auto) = (false, true),
-            Some(true) | Some(false) => auto = false,
-            None => {}
-        }
-
-        Some(PermissionMode::from_flags(yolo, auto))
+        Some(PermissionMode::Auto)
     }
 }
 

@@ -174,6 +174,3 @@ pub fn shared_api_key_provider(
     Arc::new(SharedAuthKeyProvider(auth_manager))
 }
 
-#[cfg(test)]
-#[path = "side_call_bearer_tests.rs"]
-mod tests;

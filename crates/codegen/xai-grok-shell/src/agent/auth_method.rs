@@ -45,7 +45,9 @@ where
     if disable_api_key_auth {
         return false;
     }
-    let has_byok = models.into_iter().any(ModelEntry::has_own_credentials);
+    let has_byok = models
+        .into_iter()
+        .any(|m| m.has_own_credentials() || m.is_custom_endpoint());
     has_byok || (has_xai_api_key_env() && first_party_env_ok)
 }
 

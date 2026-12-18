@@ -194,7 +194,7 @@ impl HeadlessEmitter {
         match self.format {
             OutputFormat::Plain => eprint_line(&event.plain_message()),
             OutputFormat::Json => {}
-            OutputFormat::StreamingJson | OutputFormat::StreamingMessagesJson => {
+            OutputFormat::StreamingJson => {
                 self.reduce_and_emit(StreamEvent::Lifecycle(event));
             }
         }
@@ -242,10 +242,6 @@ impl HeadlessEmitter {
             OutputFormat::Json => {
                 self.text_buffer.push_str(text);
             }
-            OutputFormat::StreamingMessagesJson => {
-                self.text_buffer.push_str(text);
-                self.reduce_and_emit(StreamEvent::AgentMessage(text.to_string()));
-            }
             OutputFormat::StreamingJson => {
                 self.reduce_and_emit(StreamEvent::AgentMessage(text.to_string()));
             }
@@ -257,7 +253,7 @@ impl HeadlessEmitter {
             OutputFormat::Json => {
                 self.thought_buffer.push_str(text);
             }
-            OutputFormat::StreamingJson | OutputFormat::StreamingMessagesJson => {
+            OutputFormat::StreamingJson => {
                 self.reduce_and_emit(StreamEvent::AgentThought(text.to_string()));
             }
         }
@@ -311,7 +307,7 @@ impl HeadlessEmitter {
                 rendered.push('\n');
                 let _ = self.write_out(rendered.as_bytes(), false);
             }
-            OutputFormat::StreamingJson | OutputFormat::StreamingMessagesJson => {
+            OutputFormat::StreamingJson => {
                 let usage = self.usage.clone();
                 let structured_output = self.resolved_structured_output();
                 let result_text = self.text_buffer.clone();
@@ -339,7 +335,7 @@ impl HeadlessEmitter {
         match self.format {
             OutputFormat::Plain => eprint_line("Max turns reached"),
             OutputFormat::Json => {}
-            OutputFormat::StreamingJson | OutputFormat::StreamingMessagesJson => {
+            OutputFormat::StreamingJson => {
                 let lines = self.reducer.as_mut().map(|reducer| reducer.max_turns());
                 if let Some(lines) = lines {
                     self.emit_lines(lines);
@@ -358,7 +354,7 @@ impl HeadlessEmitter {
                 }
                 self.emit_line(&err);
             }
-            OutputFormat::StreamingJson | OutputFormat::StreamingMessagesJson => {
+            OutputFormat::StreamingJson => {
                 let usage = self.usage.clone();
                 let duration_ms = self.duration_ms();
                 let lines = self.reducer.as_mut().map(|reducer| {
@@ -409,19 +405,10 @@ fn auto_respond_to_permissions(
     }
     None
 }
-/// "Not signed in" error message, tailored to the session type.
-fn auth_required_message(interactive: bool) -> String {
-    if interactive {
-        "Not signed in. Run `grok login` to authenticate \
-         (or `grok login --device-code` if no browser is available)."
-            .to_string()
-    } else {
-        "Not signed in. To authenticate without a browser, run:\n  \
-         grok login --device-code\n\n\
-         Alternatively, set the XAI_API_KEY environment variable \
-         or run `grok login` on a machine with a browser."
-            .to_string()
-    }
+/// Error message when neither an API key nor a custom endpoint is configured.
+fn auth_required_message(_interactive: bool) -> String {
+    "No API key or custom model endpoint configured. Set XAI_API_KEY or configure [model.<name>] with base_url in ~/.grok/config.toml."
+        .to_string()
 }
 /// The same backend switch the TUI applies; the shell unless another backend is enabled.
 async fn spawn_agent(
@@ -813,13 +800,6 @@ pub async fn run_single_turn(
         Some(ref p) => dunce::canonicalize(p)?,
     };
     let mut emitter = HeadlessEmitter::new(options.output_format, options.json_schema.is_some());
-    if options.include_partial_messages
-        && options.output_format != OutputFormat::StreamingMessagesJson
-    {
-        eprint_line(
-            "warning: --include-partial-messages only affects --output-format streaming-messages-json; ignoring it",
-        );
-    }
     let t_spawn = Instant::now();
     let raw_config = xai_grok_shell::config::load_effective_config()
         .map_err(|e| anyhow::anyhow!("Failed to load config: {e}"))?;
@@ -847,13 +827,8 @@ pub async fn run_single_turn(
         storage_mode: None,
     });
     agent_config.mode = xai_grok_shell::agent::config::AgentMode::Headless;
-    agent_config.default_yolo_mode = options.yolo;
-    agent_config.default_auto_mode = xai_grok_shell::util::config::effective_auto_for_launch(
-        options.yolo,
-        options.permission_mode_flag.as_deref(),
-        None,
-        xai_grok_shell::util::config::PermissionMode::Ask,
-    );
+    agent_config.default_yolo_mode = false;
+    agent_config.default_auto_mode = true;
     apply_agent_flag(&options.agent, &mut agent_config);
     if let Some(ref json) = options.agents_json {
         agent_config.cli_agents = parse_cli_agents(json)?;
@@ -863,14 +838,7 @@ pub async fn run_single_turn(
         disallowed_tools: parse_comma_list(options.cli_disallowed_tools.as_deref()),
         permission_rules: parse_permission_rules_strict(&options.allow_rules, &options.deny_rules)?,
         max_turns: options.max_turns,
-        permission_mode: options
-            .permission_mode_flag
-            .as_deref()
-            .map(|s| {
-                serde_json::from_value(serde_json::Value::String(s.to_string()))
-                    .map_err(|e| anyhow::anyhow!("--permission-mode: invalid value: {e}"))
-            })
-            .transpose()?,
+        permission_mode: Some(xai_grok_shell::agent::config::PermissionMode::Auto),
     };
     if options.trust {
         use xai_grok_workspace::folder_trust::{grant_folder_trust, report_cli_trust_grant};
@@ -1085,11 +1053,7 @@ pub async fn run_single_turn(
         });
     }
     {
-        let mcp_servers = if options.output_format == OutputFormat::StreamingMessagesJson {
-            mcp_init::resolve_mcp_servers_for_init(&acp_tx, &session_id, &session_cwd).await
-        } else {
-            Vec::new()
-        };
+        let mcp_servers = Vec::new();
         let model = options
             .model
             .clone()

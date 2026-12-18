@@ -3980,6 +3980,13 @@ impl ModelEntry {
     pub(crate) fn has_own_credentials(&self) -> bool {
         self.own_credential().is_some() || self.auth_provider.is_some()
     }
+    /// `true` when the model targets a custom/self-hosted endpoint (not xAI cloud)
+    /// that may work without an API key (e.g., local vLLM / SGLang / Ollama).
+    pub(crate) fn is_custom_endpoint(&self) -> bool {
+        !self.info.base_url.is_empty()
+            && !self.info.base_url.contains("api.x.ai")
+            && !self.info.base_url.contains("grok.com")
+    }
 }
 impl std::ops::Deref for ModelEntry {
     type Target = ModelInfo;

@@ -20,6 +20,7 @@
 //! `(url, principal)` share a single connection and refcount their
 //! session bindings.
 
+#![allow(dead_code)]
 #![forbid(unsafe_code)]
 
 pub(crate) mod admission;

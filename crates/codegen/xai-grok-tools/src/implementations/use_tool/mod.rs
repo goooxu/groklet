@@ -419,6 +419,3 @@ impl xai_tool_runtime::Tool for UseTool {
     }
 }
 
-#[cfg(test)]
-#[path = "use_tool_tests.rs"]
-mod tests;

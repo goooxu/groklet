@@ -15,7 +15,6 @@ pub mod media_tool_config;
 pub mod model_providers;
 pub mod mvp_agent;
 pub(crate) mod otel_gate;
-pub(crate) mod proxy;
 pub(crate) mod proxy_headers;
 pub mod relay;
 pub mod remote_config;

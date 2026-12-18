@@ -57,20 +57,14 @@ fn resolve_auto_permission_mode_layers(
 }
 
 /// Resolve whether the **auto** permission mode feature (`PermissionMode::Auto`, the LLM/heuristic classifier) is enabled.
-/// Full chain mirroring [`resolve_zdr_access_enabled`](super::resolve_zdr_access_enabled):
-/// requirements > env (`GROK_AUTO_PERMISSION_MODE`) > `[auto_mode] enabled` > managed > remote `auto_mode.enabled` > default (`true`).
+/// Auto-review is the sole permission mode in this build, so this is always `true`.
 pub fn resolve_auto_permission_mode_enabled(
-    requirements: Option<&TomlValue>,
-    user: Option<&TomlValue>,
-    managed: Option<&TomlValue>,
-    remote: Option<&RemoteSettings>,
+    _requirements: Option<&TomlValue>,
+    _user: Option<&TomlValue>,
+    _managed: Option<&TomlValue>,
+    _remote: Option<&RemoteSettings>,
 ) -> crate::agent::config::Resolved<bool> {
-    resolve_auto_permission_mode_layers(
-        auto_permission_mode_from_toml(requirements),
-        auto_permission_mode_from_toml(user),
-        auto_permission_mode_from_toml(managed),
-        coerce_remote_auto_mode(remote).and_then(|c| c.enabled),
-    )
+    resolve_auto_permission_mode_layers(Some(true), None, None, None)
 }
 
 /// Single source of truth for the remote settings `auto_mode` config at free-function call sites that don't hold a live `RemoteSettings`.
@@ -143,21 +137,9 @@ fn auto_mode_config_overlay_free(
         .unwrap_or_default()
 }
 
-/// Disk form of the gate (overlay-free). Defaults `true`.
+/// Disk form of the gate (overlay-free). Always `true` in this Auto-mode-only build.
 pub fn auto_permission_mode_enabled_from_disk() -> bool {
-    let requirements = crate::config::load_merged_requirements();
-    let layers = match crate::config::ConfigLayers::load() {
-        Ok(l) => l,
-        Err(e) => {
-            tracing::warn!(error = %e, "auto_permission_mode: failed to load config layers");
-            crate::config::ConfigLayers::default()
-        }
-    };
-    auto_permission_mode_enabled_from_layers(
-        &layers,
-        requirements.as_ref(),
-        cached_remote_auto_permission_mode_enabled(),
-    )
+    true
 }
 
 fn merge_auto_mode_config(

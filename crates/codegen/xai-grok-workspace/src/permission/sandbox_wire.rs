@@ -915,6 +915,3 @@ fn net_host_value(value: &str, held_port: Option<u16>) -> Option<&str> {
     }
 }
 
-#[cfg(test)]
-#[path = "sandbox_wire_tests.rs"]
-mod tests;

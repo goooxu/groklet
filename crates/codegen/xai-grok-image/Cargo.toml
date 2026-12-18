@@ -6,8 +6,6 @@ license = "Apache-2.0"
 description = "Image validation and transcoding shared by Grok tools and clients"
 
 [dependencies]
-crc32fast = { workspace = true }
-image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

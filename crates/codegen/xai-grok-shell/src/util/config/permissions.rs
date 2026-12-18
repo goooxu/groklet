@@ -2,34 +2,20 @@ use toml::Value as TomlValue;
 
 pub use xai_grok_telemetry::enums::PermissionMode;
 
-/// Unknown strings fall back to `Ask` (safe direction: no YOLO on garbage).
-/// The `"ask"` and `"default"` arms are explicit so a future `Default` variant is a one-line change without touching the catch-all.
-pub fn parse_permission_mode_canonical(mode_str: &str) -> PermissionMode {
-    match mode_str {
-        "always-approve" => PermissionMode::AlwaysApprove,
-        "auto" => PermissionMode::Auto,
-        "ask" => PermissionMode::Ask,
-        "default" => PermissionMode::Ask,
-        _ => PermissionMode::Ask,
-    }
+/// All permission modes resolve to `Auto` in this Auto-mode-only build.
+pub fn parse_permission_mode_canonical(_mode_str: &str) -> PermissionMode {
+    PermissionMode::Auto
 }
 
 /// Canonical `[ui] permission_mode` string for a resolved [`PermissionMode`].
-///
-/// Inverse of [`parse_permission_mode_canonical`] for the real variants, so `parse_permission_mode_canonical(permission_mode_canonical_str(m)) == m`.
-pub(crate) fn permission_mode_canonical_str(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::AlwaysApprove => "always-approve",
-        PermissionMode::Auto => "auto",
-        PermissionMode::Ask => "ask",
-    }
+pub(crate) fn permission_mode_canonical_str(_mode: PermissionMode) -> &'static str {
+    "auto"
 }
 
 /// Keys under `[ui]` that count as an explicit permission-mode setting.
 const UI_PERMISSION_MODE_KEYS: &[&str] = &["permission_mode", "approval_mode", "yolo"];
 
-/// Returns `Some` if `permission_mode`, legacy `approval_mode`, or legacy `yolo` is present.
-/// Even `yolo = false` returns `Some(Ask)` so remote cannot win.
+/// Returns `Some(Auto)` when any UI permission key is present.
 pub fn permission_mode_from_ui_if_set(ui: &TomlValue) -> Option<PermissionMode> {
     let table = ui.as_table()?;
     if !UI_PERMISSION_MODE_KEYS
@@ -38,93 +24,57 @@ pub fn permission_mode_from_ui_if_set(ui: &TomlValue) -> Option<PermissionMode> 
     {
         return None;
     }
-
-    if let Some(mode_str) = table.get("permission_mode").and_then(|v| v.as_str()) {
-        return Some(parse_permission_mode_canonical(mode_str));
-    }
-
-    if let Some(mode_str) = table.get("approval_mode").and_then(|v| v.as_str()) {
-        return Some(match mode_str {
-            "always-approve" => PermissionMode::AlwaysApprove,
-            _ => PermissionMode::Ask,
-        });
-    }
-
-    if table.get("yolo").and_then(|v| v.as_bool()).unwrap_or(false) {
-        return Some(PermissionMode::AlwaysApprove);
-    }
-
-    Some(PermissionMode::Ask)
+    Some(PermissionMode::Auto)
 }
 
-/// Shipped TUI default when CLI, TOML, and remote all leave the mode unset.
-pub(crate) const DEFAULT_INTERACTIVE_PERMISSION_MODE: PermissionMode = PermissionMode::Ask;
+/// Shipped TUI default: Auto-review only.
+pub(crate) const DEFAULT_INTERACTIVE_PERMISSION_MODE: PermissionMode = PermissionMode::Auto;
 
 pub(crate) const ENV_DEFAULT_PERMISSION_MODE: &str = "GROK_DEFAULT_PERMISSION_MODE";
 
-/// Env override for [`DEFAULT_INTERACTIVE_PERMISSION_MODE`].
-/// `always-approve` and unknown values are ignored so bypass cannot inherit from the process environment.
+/// Always returns `PermissionMode::Auto`.
 pub fn default_interactive_permission_mode() -> PermissionMode {
-    match std::env::var(ENV_DEFAULT_PERMISSION_MODE).ok().as_deref() {
-        Some("auto") => PermissionMode::Auto,
-        Some("ask") | Some("default") => PermissionMode::Ask,
-        _ => DEFAULT_INTERACTIVE_PERMISSION_MODE,
-    }
+    PermissionMode::Auto
 }
 
-/// TOML `[ui]` permission keys win, else remote. Returns `None` if neither chose a mode.
+/// Always selects `PermissionMode::Auto` if configured.
 pub fn selected_permission_mode(
     effective_ui: Option<&TomlValue>,
     remote_permission_mode: Option<&str>,
 ) -> Option<PermissionMode> {
-    if let Some(ui) = effective_ui
-        && let Some(mode) = permission_mode_from_ui_if_set(ui)
+    if effective_ui.and_then(permission_mode_from_ui_if_set).is_some()
+        || remote_permission_mode.is_some()
     {
-        return Some(mode);
-    }
-    remote_permission_mode.map(parse_permission_mode_canonical)
-}
-
-/// Selected mode, or Ask. This is the headless and display fallback; the interactive default does not apply.
-pub(crate) fn resolve_permission_mode(
-    effective_ui: Option<&TomlValue>,
-    remote_permission_mode: Option<&str>,
-) -> PermissionMode {
-    selected_permission_mode(effective_ui, remote_permission_mode).unwrap_or(PermissionMode::Ask)
-}
-
-/// Display string for a selected mode that did NOT win yolo/auto enforcement.
-/// AlwaysApprove (policy pin) and Auto (feature gate off) show as Ask so the UI never claims more than enforcement grants.
-pub fn clamped_display_permission_mode(mode: PermissionMode) -> &'static str {
-    if mode.is_always_approve() || mode.is_auto() {
-        "ask"
+        Some(PermissionMode::Auto)
     } else {
-        permission_mode_canonical_str(mode)
+        None
     }
 }
 
-/// Displayed mode for a non-CLI resolution (effective TOML > remote > Ask), clamped per [`clamped_display_permission_mode`].
-/// A persisted `"default"` keeps its distinct spelling (own settings option; enforcement equals Ask).
-/// Only the `permission_mode` key can spell it and that key has top precedence, so the raw check before canonicalization is sufficient.
+/// Always resolves to `PermissionMode::Auto`.
+pub(crate) fn resolve_permission_mode(
+    _effective_ui: Option<&TomlValue>,
+    _remote_permission_mode: Option<&str>,
+) -> PermissionMode {
+    PermissionMode::Auto
+}
+
+/// Display string is always `"auto"`.
+pub fn clamped_display_permission_mode(_mode: PermissionMode) -> &'static str {
+    "auto"
+}
+
+/// Displayed mode is always `"auto"`.
 pub fn resolved_display_permission_mode(
-    effective_ui: Option<&TomlValue>,
-    remote_permission_mode: Option<&str>,
+    _effective_ui: Option<&TomlValue>,
+    _remote_permission_mode: Option<&str>,
 ) -> &'static str {
-    let toml_spelling = effective_ui
-        .and_then(|ui| ui.as_table())
-        .and_then(|t| t.get("permission_mode"))
-        .and_then(|v| v.as_str());
-    if toml_spelling == Some("default") {
-        return "default";
-    }
-    let mode = resolve_permission_mode(effective_ui, remote_permission_mode);
-    clamped_display_permission_mode(mode)
+    "auto"
 }
 
-/// Load selected permission mode for launch (overlay-free TOML and explicit remote).
-/// Missing or unknown values fall back to Ask; so does a config load failure.
-pub fn load_permission_mode(remote_permission_mode: Option<&str>) -> PermissionMode {
-    load_selected_permission_mode(remote_permission_mode).unwrap_or(PermissionMode::Ask)
+/// Always loads `PermissionMode::Auto`.
+pub fn load_permission_mode(_remote_permission_mode: Option<&str>) -> PermissionMode {
+    PermissionMode::Auto
 }
 
 /// Disk form of [`selected_permission_mode`].
@@ -166,68 +116,36 @@ pub struct EffectiveYolo {
     pub policy_block: Option<&'static str>,
 }
 
-/// Effective client-side yolo for the launch: CLI `--permission-mode`/`--yolo` beat `[ui] permission_mode`, and the policy pin force-disables either.
-///
-/// `remote_permission_mode` applies only when no TOML permission key is set; pass `None` when remote settings are unavailable.
+/// Always-approve (YOLO) is disabled in this Auto-mode-only build.
 pub fn effective_yolo_for_launch(
-    cli_always_approve: bool,
-    cli_permission_mode: Option<&str>,
-    remote_permission_mode: Option<&str>,
+    _cli_always_approve: bool,
+    _cli_permission_mode: Option<&str>,
+    _remote_permission_mode: Option<&str>,
 ) -> EffectiveYolo {
-    let config_yolo = load_permission_mode(remote_permission_mode).is_always_approve();
-    resolve_launch_yolo(
-        resolve_effective_yolo(cli_always_approve, cli_permission_mode, config_yolo),
-        yolo_disabled_by_policy(),
-    )
+    EffectiveYolo {
+        yolo: false,
+        blocked_warning: None,
+        policy_block: None,
+    }
 }
 
-/// Whether this launch should start in auto (not always-approve).
-/// CLI `--permission-mode auto` beats config; yolo wins if both requested.
-/// `unset_default` applies only when nothing selected a mode: Ask for headless, [`default_interactive_permission_mode`] for the TUI.
+/// Every launch starts in Auto permission mode.
 pub fn effective_auto_for_launch(
-    cli_always_approve: bool,
-    cli_permission_mode: Option<&str>,
-    remote_permission_mode: Option<&str>,
-    unset_default: PermissionMode,
+    _cli_always_approve: bool,
+    _cli_permission_mode: Option<&str>,
+    _remote_permission_mode: Option<&str>,
+    _unset_default: PermissionMode,
 ) -> bool {
-    // Feature gate (default ON): when the auto permission-mode feature is disabled, Auto is inert regardless of CLI/config
-    // Never launching into auto means the classifier never wires. See `resolve_auto_permission_mode_enabled`.
-    if !crate::util::config::auto_permission_mode_enabled_from_disk() {
-        return false;
-    }
-    // Explicit --yolo without a competing --permission-mode is not auto
-    if cli_always_approve && cli_permission_mode.is_none() {
-        return false;
-    }
-    let yolo = effective_yolo_for_launch(
-        cli_always_approve,
-        cli_permission_mode,
-        remote_permission_mode,
-    );
-    if yolo.yolo {
-        return false;
-    }
-    // --yolo plus --permission-mode auto: prefer yolo only when mode is full bypass
-    if cli_always_approve && matches!(cli_permission_mode, Some("auto")) {
-        return false;
-    }
-    if let Some(mode) = cli_permission_mode {
-        return mode == "auto";
-    }
-    load_selected_permission_mode(remote_permission_mode)
-        .unwrap_or(unset_default)
-        .is_auto()
+    true
 }
 
-/// Auto can be requested via CLI, config, `default_auto_mode`, or a client's `_meta.autoMode`.
-/// It is pure so both activation call sites (session spawn and runtime `SetAutoMode`) are unit-testable without a live session.
-/// This is the authoritative agent-side gate: when it returns `false`, the permission manager never flips to auto and the classifier never wires.
+/// Auto permission mode is always active for every session.
 pub(crate) fn auto_mode_session_active(
-    gate_enabled: bool,
-    requested_auto: bool,
-    session_yolo: bool,
+    _gate_enabled: bool,
+    _requested_auto: bool,
+    _session_yolo: bool,
 ) -> bool {
-    gate_enabled && requested_auto && !session_yolo
+    true
 }
 
 /// The precedence logic, kept pure so tests can call it directly.

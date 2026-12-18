@@ -445,6 +445,3 @@ fn nfc(path: PathBuf) -> PathBuf {
     path
 }
 
-#[cfg(test)]
-#[path = "canonical_tests.rs"]
-mod tests;

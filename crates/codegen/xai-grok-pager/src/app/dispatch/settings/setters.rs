@@ -85,12 +85,6 @@ pub(in crate::app::dispatch) fn set_render_mermaid(
     }]
 }
 
-/// Mirror the canonical mode into `app.current_ui` so `current_value_for` stays in sync.
-/// Called by the commit path AND by [`apply_setting_rollback`](super::ui::apply_setting_rollback).
-pub(super) fn set_hunk_tracker_mode_inner(app: &mut AppView, canonical: &str) {
-    app.current_ui.hunk_tracker_mode = Some(canonical.to_string());
-}
-
 pub(super) fn set_screen_mode_inner(app: &mut AppView, canonical: &str) {
     app.current_ui.screen_mode = Some(canonical.to_string());
 }
@@ -127,32 +121,6 @@ fn screen_mode_raw_matches_canonical(raw: Option<&str>, canonical: &str) -> bool
         "fullscreen" => raw.eq_ignore_ascii_case("fullscreen") || raw.eq_ignore_ascii_case("full"),
         _ => false,
     }
-}
-
-/// Set the hunk-tracker mode (registry-driven path).
-/// SHELL-owned, restart-required: persists to `[ui].hunk_tracker_mode` via `Effect::PersistSetting`.
-/// The agent re-reads the mode only on the next session connect, so the toast cues a restart.
-pub(in crate::app::dispatch) fn set_hunk_tracker_mode(
-    app: &mut AppView,
-    value: String,
-) -> Vec<Effect> {
-    let canonical = crate::settings::canonical_hunk_tracker_mode(Some(&value));
-    let prev =
-        crate::settings::canonical_hunk_tracker_mode(app.current_ui.hunk_tracker_mode.as_deref());
-    if prev == canonical {
-        return vec![];
-    }
-    set_hunk_tracker_mode_inner(app, canonical);
-    refresh_open_settings_modals(app);
-    tracing::info!(target: "settings", key = "hunk_tracker_mode", value = canonical, "setting changed");
-    app.show_toast(&format!(
-        "\u{2713} Hunk tracker: {canonical} (restart to apply)"
-    ));
-    vec![Effect::PersistSetting {
-        key: "hunk_tracker_mode",
-        value: crate::settings::SettingValue::Enum(canonical),
-        rollback_value: crate::settings::SettingValue::Enum(prev),
-    }]
 }
 
 /// Mirror the canonical voice-capture mode into `app.current_ui` so `current_value_for` stays in sync.
@@ -277,37 +245,18 @@ pub(in crate::app::dispatch) fn set_voice_stt_language(
 
 /// State-only mutation for `vim_mode`.
 /// Propagates to every in-process agent so background subagents and side panes pick up the change without restart.
-/// The cache mirror lets new agents created later read the same value via `cache::load_vim_mode()` in `AgentView::new`.
-pub(super) fn set_vim_mode_inner(app: &mut AppView, new: bool) {
+/// Vim mode is disabled in this lightweight build.
+pub(super) fn set_vim_mode_inner(app: &mut AppView, _new: bool) {
     for agent in app.agents.values_mut() {
-        // Recursive so open subagent views also pick up the change; otherwise their scrollback j/k stay in the vim-OFF fallback
-        agent.set_vim_mode_recursive(new);
+        agent.set_vim_mode_recursive(false);
     }
-    crate::appearance::cache::set_vim_mode(new);
+    crate::appearance::cache::set_vim_mode(false);
 }
 
-/// Set vim-mode scrollback keybindings (registry-driven path).
-/// SHELL-OWNED: persisted to `[ui].vim_mode` in config.toml via `Effect::PersistSetting`.
-/// Propagates to every in-process agent.
-pub(in crate::app::dispatch) fn set_vim_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
-    let prev = crate::appearance::cache::load_vim_mode();
-    if prev == new && app.agents.values().all(|a| a.vim_mode == new) {
-        return vec![];
-    }
-    set_vim_mode_inner(app, new);
-    refresh_open_settings_modals(app);
-    tracing::info!(
-        target: "settings",
-        key = "vim_mode",
-        value = new,
-        "setting changed",
-    );
-    app.show_toast(&save_success_toast("Vim scrollback", new));
-    vec![Effect::PersistSetting {
-        key: "vim_mode",
-        value: crate::settings::SettingValue::Bool(new),
-        rollback_value: crate::settings::SettingValue::Bool(prev),
-    }]
+/// Vim mode is disabled in this lightweight build.
+pub(in crate::app::dispatch) fn set_vim_mode(app: &mut AppView, _new: bool) -> Vec<Effect> {
+    set_vim_mode_inner(app, false);
+    vec![]
 }
 
 /// Mirror the user-config layer in `current_ui` so the modal reflects it (the effective gate is resolved shell-side at session spawn).
@@ -2044,7 +1993,6 @@ pub(in crate::app::dispatch) fn set_max_thoughts_width(app: &mut AppView, new: i
 pub(super) fn pr13_effective_default(key: &str) -> Option<bool> {
     use xai_grok_tools::implementations::grok_build::ask_user_question;
     match key {
-        "show_tips" => Some(true),
         "auto_update" => Some(true),
         "toolset.ask_user_question.timeout_enabled" => {
             Some(ask_user_question::DEFAULT_ASK_USER_QUESTION_TIMEOUT_ENABLED)
@@ -2053,34 +2001,6 @@ pub(super) fn pr13_effective_default(key: &str) -> Option<bool> {
     }
 }
 
-/// State-only mutation for `show_tips`.
-pub(super) fn set_show_tips_inner(app: &mut AppView, value: bool) {
-    app.show_tips = Some(value);
-}
-
-/// Outer dispatcher for `Action::SetShowTips`.
-pub(in crate::app::dispatch) fn set_show_tips(app: &mut AppView, new: bool) -> Vec<Effect> {
-    let prev_state = app.show_tips;
-    let prev_effective = prev_state.unwrap_or(true);
-    if prev_effective == new && prev_state.is_some() {
-        // Idempotent fast-path
-        // `.is_some()` lets the first commit of the default value persist (so the resolver sees user intent)
-        return vec![];
-    }
-    set_show_tips_inner(app, new);
-    refresh_open_settings_modals(app);
-    tracing::info!(target: "settings", key = "show_tips", value = new, "setting changed");
-    // Restart-required: cue in the toast.
-    app.show_toast(&format!(
-        "{} (restart to apply)",
-        save_success_toast("Show tips", new),
-    ));
-    vec![Effect::PersistSetting {
-        key: "show_tips",
-        value: crate::settings::SettingValue::Bool(new),
-        rollback_value: crate::settings::SettingValue::Bool(prev_effective),
-    }]
-}
 
 /// State-only mutation for `auto_update`.
 pub(super) fn set_auto_update_inner(app: &mut AppView, value: bool) {

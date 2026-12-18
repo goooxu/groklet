@@ -146,8 +146,6 @@ pub struct ConnectFlags {
     pub status_line: bool,
     /// Client identifier for ACP Initialize metadata.
     pub client_identifier: Option<String>,
-    /// Hunk tracker mode for ACP Initialize capabilities.
-    pub hunk_tracker_mode: Option<String>,
     /// Terminal capability in ACP Initialize.
     pub terminal: bool,
     /// Filesystem read capability in ACP Initialize.
@@ -443,13 +441,9 @@ fn build_initialize_meta(flags: &ConnectFlags) -> serde_json::Value {
 /// Build `client_capabilities.meta`.
 /// The hunk-tracker mode is canonicalized at this connect read so the agent runs exactly what the settings modal displays.
 fn client_capabilities_meta(flags: &ConnectFlags) -> serde_json::Value {
-    let hunk_mode =
-        crate::settings::canonical_hunk_tracker_mode(flags.hunk_tracker_mode.as_deref());
     let mut meta = serde_json::json!({
         "x.ai/incrementalBashOutput": true,
-        "x.ai/hunkTracker": { "mode": hunk_mode },
         "x.ai/bashOutputNoColor": true,
-        "x.ai/gitHeadChanged": true,
     });
     if let Some(obj) = meta.as_object_mut() {
         obj.insert(

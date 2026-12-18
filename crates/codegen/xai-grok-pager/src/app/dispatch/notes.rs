@@ -505,8 +505,6 @@ pub(super) fn dispatch_send_feedback(
         return vec![];
     };
 
-    agent.ephemeral_tip.clear_on_submit();
-
     let Some(session_id) = agent.session.session_id.clone() else {
         // The slash path already cleared the composer, so the report has nowhere else to live.
         keep_unsent_feedback_report(
@@ -628,7 +626,6 @@ fn send_remember_note(app: &mut AppView, text: String, record_in_history: bool) 
 
     agent.prompt_input_mode = PromptInputMode::Normal;
     agent.prompt.set_text("");
-    agent.ephemeral_tip.clear_on_submit();
 
     let trimmed = text.trim().to_string();
     if trimmed.is_empty() {

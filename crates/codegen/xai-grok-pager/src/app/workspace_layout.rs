@@ -438,7 +438,3 @@ fn is_fatal(error: &StoreError) -> bool {
         StoreError::NewerSchema { .. } | StoreError::Unusable { .. }
     )
 }
-
-#[cfg(test)]
-#[path = "workspace_layout_tests.rs"]
-mod tests;

@@ -10,9 +10,7 @@ description = "Track file hunks (diffs) with agent/external attribution"
 chrono = { workspace = true, features = ["serde"] }
 dunce = { workspace = true }
 rustc-hash = { workspace = true }
-gix = { workspace = true, features = ["status", "index", "parallel"] }
 serde = { workspace = true, features = ["derive", "rc"] }
-xai-gix-status = { workspace = true }
 serde_json = { workspace = true }
 similar = { workspace = true }
 thiserror = { workspace = true }

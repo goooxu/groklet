@@ -15,10 +15,6 @@ blake3 = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 globset = { workspace = true }
 indexmap = { workspace = true }
-fs2 = { workspace = true }
-hmac = { workspace = true }
-prod-mc-cli-chat-proxy-types = { path = "../../../prod/mc/cli-chat-proxy-types" }
-reqwest = { workspace = true, features = ["blocking", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -30,14 +26,12 @@ tracing = { workspace = true }
 xai-dirs = { workspace = true }
 xai-grok-config = { workspace = true }
 xai-grok-env = { workspace = true }
-xai-grok-extra-ca = { workspace = true }
 xai-grok-http = { workspace = true }
 xai-grok-login = { workspace = true }
 xai-grok-telemetry = { workspace = true }
 xai-grok-version = { workspace = true }
 
 [dev-dependencies]
-axum = { workspace = true }
 futures = { workspace = true }
 serial_test = { workspace = true }
 tempfile = { workspace = true }

@@ -479,13 +479,6 @@ const TMUX_TRUECOLOR_SPEC: TmuxOptionSpec = TmuxOptionSpec {
 
 const FIX_REGISTRY: &[FixSpec] = &[
     FixSpec {
-        id: SSH_WRAP_ID,
-        handle: "ssh-wrap",
-        label: "Set up local SSH wrapping",
-        command: SSH_WRAP_FIX_COMMAND,
-        kind: FixKind::SshWrap,
-    },
-    FixSpec {
         id: TMUX_CLIPBOARD_ID,
         handle: "tmux-clipboard",
         label: TMUX_CLIPBOARD_SPEC.label,

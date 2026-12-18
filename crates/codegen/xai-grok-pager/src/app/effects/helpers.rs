@@ -1336,14 +1336,6 @@ pub(crate) async fn persist_setting(
                 .await
                 .map_err(|e| e.to_string())
         }
-        "hunk_tracker_mode" => {
-            let SettingValue::Enum(s) = value else {
-                return Err(kind_mismatch("hunk_tracker_mode", "Enum", &value));
-            };
-            xai_grok_shell::util::config::set_hunk_tracker_mode(s.to_string())
-                .await
-                .map_err(|e| e.to_string())
-        }
         "screen_mode" => {
             let SettingValue::Enum(s) = value else {
                 return Err(kind_mismatch("screen_mode", "Enum", &value));
@@ -1381,14 +1373,6 @@ pub(crate) async fn persist_setting(
                 return Err(kind_mismatch("max_thoughts_width", "Int", &value));
             };
             xai_grok_shell::util::config::set_max_thoughts_width(i)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        "show_tips" => {
-            let SettingValue::Bool(b) = value else {
-                return Err(kind_mismatch("show_tips", "Bool", &value));
-            };
-            xai_grok_shell::util::config::set_show_tips(b)
                 .await
                 .map_err(|e| e.to_string())
         }

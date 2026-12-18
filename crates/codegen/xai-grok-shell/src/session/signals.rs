@@ -8,8 +8,25 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tdigests::TDigest;
 use tokio::sync::{mpsc, oneshot};
+
+/// Lightweight no-op quantile stub (replaces external `tdigests` crate; telemetry disabled).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TDigest;
+
+impl TDigest {
+    pub fn from_values(_values: Vec<f64>) -> Self {
+        Self
+    }
+
+    pub fn merge(&self, _other: &Self) -> Self {
+        Self
+    }
+
+    pub fn estimate_quantile(&self, _q: f64) -> f64 {
+        0.0
+    }
+}
 
 use super::doom_loop_telemetry::merge_tightest_trigger;
 use super::inference_metrics::{InferenceLatencyStats, compute_percentiles};

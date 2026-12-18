@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use super::DiagnosticsSummary;
 use super::config::LspServerConfig;
-use super::manager::DiagnosticsSummary;
 
 /// LSP configuration passed from shell. Same pattern as `WebSearchConfig`.
 #[derive(Debug, Clone, Default)]
@@ -32,17 +32,6 @@ pub enum DiskChangeKind {
     Created,
     Changed,
     Deleted,
-}
-
-impl DiskChangeKind {
-    pub(crate) fn to_lsp(self) -> async_lsp::lsp_types::FileChangeType {
-        use async_lsp::lsp_types::FileChangeType;
-        match self {
-            Self::Created => FileChangeType::CREATED,
-            Self::Changed => FileChangeType::CHANGED,
-            Self::Deleted => FileChangeType::DELETED,
-        }
-    }
 }
 
 /// Trait object interface for LSP operations.

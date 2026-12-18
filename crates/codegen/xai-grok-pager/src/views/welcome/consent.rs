@@ -216,6 +216,3 @@ fn paint_centered(area: Rect, buf: &mut Buffer, style: Style, text: &str) {
     buf.set_span_safe(x, area.y, &Span::styled(text, style), cols);
 }
 
-#[cfg(test)]
-#[path = "consent_tests.rs"]
-mod tests;

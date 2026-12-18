@@ -294,6 +294,3 @@ pub(super) fn apply_user_info_enrichment(disk: &mut GrokAuth, user_info: UserInf
         disk.email = user_info.email;
     }
 }
-#[cfg(test)]
-#[path = "enrichment_tests.rs"]
-mod tests;

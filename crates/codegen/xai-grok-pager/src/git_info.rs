@@ -179,55 +179,12 @@ fn cwd_cache_insert(
     cache.insert(key, entry);
 }
 
-fn compute_snapshot(cwd: &Path) -> GitSnapshot {
-    let Ok(repo) = git2::Repository::discover(cwd) else {
-        return GitSnapshot {
-            repo_root_display: None,
-            branch: None,
-            main_repo_display: None,
-            worktree_label: None,
-        };
-    };
-
-    let repo_root_display = repo.workdir().map(collapse_home);
-
-    // The empty-string sentinel means "detached HEAD"; the pager's notification path uses the same convention
-    let branch = repo.head().ok().map(|head| {
-        head.shorthand()
-            .filter(|s| *s != "HEAD")
-            .map(str::to_string)
-            .unwrap_or_default()
-    });
-
-    let linked_main_repo = (repo.path() != repo.commondir())
-        .then(|| repo.commondir().parent().map(collapse_home))
-        .flatten();
-
-    // Standalone grok worktrees are CoW clones (`.git` is a directory), so `path != commondir` is false; the source marker is the back-pointer
-    let mut marker_main_repo = None;
-    for ancestor in cwd.ancestors() {
-        let git = ancestor.join(".git");
-        if let Ok(contents) = std::fs::read_to_string(git.join("grok-worktree-source"))
-            && let trimmed = contents.trim()
-            && !trimmed.is_empty()
-        {
-            marker_main_repo = Some(collapse_home(Path::new(trimmed)));
-            break;
-        }
-        // Don't inherit a parent checkout's marker across a nested repo root.
-        if git.exists() {
-            break;
-        }
-    }
-
-    let (worktree_label, db_source_repo) = lookup_worktree_record(cwd);
-    let db_main_repo = db_source_repo.as_deref().map(collapse_home);
-
+fn compute_snapshot(_cwd: &Path) -> GitSnapshot {
     GitSnapshot {
-        repo_root_display,
-        branch,
-        main_repo_display: marker_main_repo.or(db_main_repo).or(linked_main_repo),
-        worktree_label,
+        repo_root_display: None,
+        branch: None,
+        main_repo_display: None,
+        worktree_label: None,
     }
 }
 

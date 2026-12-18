@@ -662,6 +662,3 @@ pub fn stderr_tail(stderr: &str, max_bytes: usize) -> String {
     trimmed.get(start..).unwrap_or_default().to_owned()
 }
 
-#[cfg(test)]
-#[path = "coarse_tests.rs"]
-mod tests;

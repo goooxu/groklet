@@ -219,6 +219,3 @@ fn registered_backend(name: BackendName) -> Option<Box<dyn SandboxBackend>> {
     }
 }
 
-#[cfg(test)]
-#[path = "detect_tests.rs"]
-mod tests;

@@ -76,19 +76,9 @@ pub static USER_GUIDE: &[Doc] = &[
         "Themes, color support, pager.toml customization"
     ),
     guide!(
-        "07-mcp-servers.md",
-        "MCP Servers",
-        "Setting up external tool integrations via MCP"
-    ),
-    guide!(
         "08-skills.md",
         "Skills",
         "Creating and using reusable prompt packages"
-    ),
-    guide!(
-        "09-plugins.md",
-        "Plugins and Marketplace",
-        "Installing, managing, and creating plugin packages"
     ),
     guide!(
         "10-hooks.md",
@@ -104,11 +94,6 @@ pub static USER_GUIDE: &[Doc] = &[
         "12-project-rules.md",
         "Project Rules (AGENTS.md)",
         "Per-directory instructions and precedence rules"
-    ),
-    guide!(
-        "13-memory.md",
-        "Memory",
-        "Cross-session knowledge persistence and search"
     ),
     guide!(
         "14-headless-mode.md",
@@ -131,16 +116,6 @@ pub static USER_GUIDE: &[Doc] = &[
         "Save, load, resume, rewind, and compact sessions"
     ),
     guide!(
-        "18-sandbox.md",
-        "Sandbox Mode",
-        "OS-level filesystem and network isolation"
-    ),
-    guide!(
-        "19-plan-mode.md",
-        "Plan Mode",
-        "Structured planning with approval dialogs"
-    ),
-    guide!(
         "20-background-tasks.md",
         "Background Tasks and Monitoring",
         "Background commands, /loop, monitor, scheduler"
@@ -156,16 +131,6 @@ pub static USER_GUIDE: &[Doc] = &[
         "Modes, authorization order, allow/ask/deny rules, matching, and hooks"
     ),
     guide!(
-        "23-dashboard.md",
-        "Agent Dashboard",
-        "Live multi-session roster: peek, dispatch, pin, stop, and search"
-    ),
-    guide!(
-        "24-monitoring-usage.md",
-        "Monitoring Usage (External OpenTelemetry)",
-        "Export usage metrics to a customer OpenTelemetry collector"
-    ),
-    guide!(
         "25-status-line.md",
         "Status Line",
         "A bottom row of live session context, or the output of your own script"
@@ -175,14 +140,6 @@ pub static USER_GUIDE: &[Doc] = &[
         "Configuration Reference",
         "Field list for config.toml, managed_config.toml, and requirements.toml"
     ),
-    // Direct include_str! so gazelle can put this file in compile_data.
-    // `guide!` hides the path inside concat!($file) and gazelle cannot see it.
-    Doc {
-        filename: "27-grok-clone.md",
-        title: "grok clone",
-        description: "Depth-1 Grove clone, --full-history, and safe deepen/switch commands",
-        content: include_str!("../docs/user-guide/27-grok-clone.md"),
-    },
 ];
 
 /// Non-user-guide reference docs. Bundled via `include_str!` so they are available at runtime without a docs path.

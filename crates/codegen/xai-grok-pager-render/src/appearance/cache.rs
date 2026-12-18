@@ -28,6 +28,7 @@ const COMBINE_QUEUED_PROMPTS_DEFAULT: bool = false;
 const FOLLOW_UP_BEHAVIOR_DEFAULT: FollowUpBehavior = FollowUpBehavior::Queue;
 const SIMPLE_MODE_DEFAULT: bool = true;
 /// This matches the previous on-disk default.
+#[allow(dead_code)]
 const VIM_MODE_DEFAULT: bool = false;
 const SHOW_THINKING_BLOCKS_DEFAULT: bool = true;
 const GROUP_TOOL_VERBS_DEFAULT: bool = true;
@@ -239,27 +240,13 @@ thread_local! {
     static VIM_MODE_LOADED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Ephemeral process-wide source of truth; no Effect writes it back. First read seeds from `[ui].vim_mode`.
+/// Vim scrollback navigation is disabled in this lightweight build.
 pub fn load_vim_mode() -> bool {
-    VIM_MODE_LOADED.with(|loaded| {
-        if !loaded.get() {
-            VIM_MODE_CURRENT.with(|c| {
-                c.set(load_bool_from_effective_config(
-                    "vim_mode",
-                    VIM_MODE_DEFAULT,
-                ))
-            });
-            loaded.set(true);
-        }
-    });
-    VIM_MODE_CURRENT.with(|c| c.get())
+    false
 }
 
-/// Replace cached `vim_mode`.
-pub fn set_vim_mode(enabled: bool) {
-    VIM_MODE_CURRENT.with(|c| c.set(enabled));
-    VIM_MODE_LOADED.with(|l| l.set(true));
-}
+/// Replace cached `vim_mode` (no-op: vim mode disabled).
+pub fn set_vim_mode(_enabled: bool) {}
 
 thread_local! {
     static SHOW_THINKING_BLOCKS_CURRENT: Cell<bool> =

@@ -682,7 +682,6 @@ pub struct PromptWidget {
     cmd_a_select_all_enabled: bool,
 
     /// Detects user-initiated wipes of a substantial draft (undo tip).
-    clear_detector: crate::tips::clear_detector::ClearDetector,
     /// Gate for the per-keystroke undo-tip clear detector.
     /// Defaults off so the detector never runs until the resolved gate is propagated from `AppView`.
     contextual_hint_undo: bool,
@@ -739,7 +738,6 @@ impl PromptWidget {
             cmd_a_select_all_enabled: cmd_a_select_all_supported(
                 crate::terminal::terminal_context().brand,
             ),
-            clear_detector: Default::default(),
             contextual_hint_undo: false,
             contextual_hint_plan_mode: false,
             undo_tip_fire: false,
@@ -1689,65 +1687,10 @@ impl PromptWidget {
     /// flows) never pass through here, which is what keeps them from firing the tip.
     pub fn handle_key(&mut self, key: &KeyEvent) -> PromptEvent {
         self.post_insert_image_preview = None;
-        // One-shot signals describe THIS keypress only; values the caller didn't consume must not leak into the next keypress
         self.undo_tip_fire = false;
         self.plan_nudge_fire = false;
         self.completion_accepted = false;
-        // Both tips off (the default): skip the whole per-keystroke scan, no keyword match, no clear-detector bookkeeping
-        if !self.contextual_hint_undo && !self.contextual_hint_plan_mode {
-            return self.handle_key_inner(key);
-        }
-        let before = self.textarea.text().chars().count();
-        let had_images = !self.images.is_empty();
-        // Read the pre-edit keyword state fresh every key (the matcher is non-allocating), and only when
-        // the plan-nudge detector is on.
-        let before_kw = self.contextual_hint_plan_mode
-            && crate::tips::plan_nudge::prompt_mentions_planning(self.textarea.text());
-        let event = self.handle_key_inner(key);
-        // Accepting an @-file completion replaces a long `@query` with a short ref/chip: a big shrink, but a completion, not a wipe
-        // Skip the detector entirely on that keypress; it resyncs on the next genuine edit (`before != last_len`) without firing on the stale peak
-        if event == PromptEvent::Edited && !self.completion_accepted {
-            let after = self.textarea.text().chars().count();
-            // Undo clear-detector only when the undo tip is on.
-            if self.contextual_hint_undo {
-                let wiped = self.clear_detector.observe_user_edit(before, after);
-                // Honesty guards: never advertise a recovery the textarea can't do, and never one that lost image payloads
-                // Ctrl+C's `set_text("")` drains both image lists (undo would restore dead chips), while kill-style wipes stash and restore fully
-                let images_lost =
-                    had_images && self.images.is_empty() && self.image_undo_stash.is_empty();
-                self.undo_tip_fire = wiped && !images_lost && self.textarea.can_undo();
-            }
-            // Plan-nudge keyword scan only when the plan-mode tip is on.
-            if self.contextual_hint_plan_mode {
-                self.plan_nudge_fire = self.plan_nudge_fire_for_edit(key, before_kw);
-            }
-        }
-        event
-    }
-
-    /// Whether this just-handled `Edited` keypress should fire the plan-nudge rising edge. That is a
-    /// TYPED edit (not a paste chord) that crossed the draft into mentioning a planning keyword
-    /// (`before_kw` is the pre-edit state).
-    fn plan_nudge_fire_for_edit(&self, key: &KeyEvent, before_kw: bool) -> bool {
-        if crate::input::key::is_paste_key(key) || crate::input::key::is_inline_paste_key(key) {
-            return false;
-        }
-        let text = self.textarea.text();
-        !before_kw
-            && crate::tips::plan_nudge::prompt_mentions_planning(text)
-            && !text.starts_with('/')
-            && !text.starts_with('!')
-            && !self.slash_open()
-    }
-
-    /// Take the one-shot "substantial draft wiped" signal from the last `handle_key` call (the undo-tip trigger).
-    pub(crate) fn take_undo_tip_fire(&mut self) -> bool {
-        std::mem::take(&mut self.undo_tip_fire)
-    }
-
-    /// Take the one-shot "draft crossed into a planning keyword" signal from the last `handle_key` call (the plan-nudge trigger).
-    pub(crate) fn take_plan_nudge_fire(&mut self) -> bool {
-        std::mem::take(&mut self.plan_nudge_fire)
+        self.handle_key_inner(key)
     }
 
     /// Key handling body; see [`Self::handle_key`] for the contract.

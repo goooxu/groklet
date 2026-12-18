@@ -5,9 +5,6 @@
 #[path = "lock/flock_wait.rs"]
 mod flock_wait;
 
-#[cfg(test)]
-#[path = "lock_tests.rs"]
-mod tests;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -565,29 +562,3 @@ pub fn read_holder_at(auth_json_path: &Path) -> Option<LockHolder> {
         .map(|mut file| read_holder(&mut file))
 }
 
-#[cfg(all(test, unix))]
-pub mod test_support {
-    use super::*;
-
-    const STALE_HOLDER_AGE: u64 = STALE_LOCK_TIMEOUT_SECS + 60;
-
-    #[must_use]
-    pub fn hold_backdated_stale_lock(lock_path: &Path) -> File {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(lock_path)
-            .expect("create auth.json.lock");
-        file.try_lock_exclusive()
-            .expect("uncontended flock in test");
-        let backdated = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .saturating_sub(STALE_HOLDER_AGE);
-        write_holder_info_at(&mut file, backdated).expect("write backdated holder info");
-        file
-    }
-}

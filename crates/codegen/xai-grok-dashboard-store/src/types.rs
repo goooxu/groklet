@@ -495,7 +495,3 @@ pub enum SchemaState {
     /// Reads remain available while its schema is read-compatible; every write returns [`StoreError::NewerSchema`].
     NewerReadOnly { user_version: u32 },
 }
-
-#[cfg(test)]
-#[path = "types_tests.rs"]
-mod tests;

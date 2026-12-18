@@ -1,7 +1,5 @@
 pub use crate::headless::OutputFormat;
 use clap::{ArgAction, Parser, Subcommand, ValueHint};
-use clap_complete::Shell;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
@@ -16,105 +14,12 @@ pub enum Command {
     },
     /// Check terminal, clipboard, color, and input support without starting Grok
     Doctor(crate::doctor_cmd::DoctorArgs),
-    /// Manage running leader processes
-    Leader(LeaderMgmtArgs),
-    /// Sign out and clear cached credentials
-    Logout,
-    /// Sign in to Grok
-    Login {
-        /// Ignored (kept for backwards compatibility). OAuth2 is now the only auth method.
-        #[arg(long, hide = true)]
-        legacy: bool,
-        /// Use Grok OAuth via auth.x.ai.
-        #[arg(long = "oauth", alias = "oidc", conflicts_with_all = ["device_auth"])]
-        oauth: bool,
-        /// Use device-code authentication for headless/remote environments.
-        #[arg(
-            long = "device-auth",
-            visible_alias = "device-code",
-            conflicts_with_all = ["oauth"]
-        )]
-        device_auth: bool,
-        /// Authenticate for remote development environments (hidden).
-        /// Field is always present so match arms stay feature-unification-safe; clap registers `--devbox` only when that feature is enabled (`arg(skip)` otherwise → always false).
-        #[arg(skip)]
-        devbox: bool,
-    },
-    /// Manage MCP server configurations
-    Mcp(crate::mcp_cmd::McpArgs),
-    /// Manage plugins and marketplace sources
-    Plugin(crate::plugin_cmd::PluginArgs),
-    /// Manage cross-session memory
-    Memory(crate::memory_cmd::MemoryArgs),
     /// List available models and exit
     Models,
-    /// List, search, or restore sessions
+    /// List or restore sessions
     Sessions(crate::sessions_cmd::SessionsArgs),
-    /// Print persisted token and cost usage for a session
-    Usage(crate::usage_cmd::UsageArgs),
-    /// Fetch and install managed configuration
-    Setup {
-        /// Print the fetched configuration as JSON instead of installing it; writes nothing to ~/.grok.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Share a session and print the share URL
-    #[command(hide = true)]
-    Share(crate::share_cmd::ShareArgs),
-    /// Run any command with local clipboard support (forwards OSC 52 to the system clipboard).
-    #[cfg_attr(not(any(unix, windows)), command(hide = true))]
-    #[command(long_about = "\
-Run any command inside a local PTY that forwards its clipboard to yours.
-
-Wraps an arbitrary command (for example `docker exec`, `kubectl exec`, or a
-remote shell) in a local pseudo-terminal, intercepts OSC 52 clipboard escape
-sequences from its output, and writes them to your local system clipboard. This
-makes copy work when the program runs somewhere that cannot reach your
-clipboard (containers, SSH) and your terminal does not handle OSC 52 itself
-(for example Apple Terminal). The wrapped command's terminal is also kept in
-sync with your window size.
-
-Examples:
-  grok wrap docker exec -it my-container bash
-  grok wrap kubectl exec -it my-pod -- bash
-
-See ~/.grok/README.md for more information.
-")]
-    Wrap(WrapArgs),
     /// Export a session transcript as Markdown
     Export(crate::export_cmd::ExportArgs),
-    /// Export or upload session trace data
-    Trace(crate::trace_cmd::TraceArgs),
-    /// Check for updates or install a specific version
-    Update {
-        /// Check for updates without installing.
-        #[arg(long)]
-        check: bool,
-        /// Emit machine-readable JSON output (for --check).
-        #[arg(long)]
-        json: bool,
-        /// Force re-download and install even if already up to date.
-        #[arg(long)]
-        force_reinstall: bool,
-        /// Install a specific version (e.g. 0.1.150 or 0.1.151-alpha.2).
-        #[arg(long)]
-        version: Option<String>,
-        /// Switch to the alpha release channel (faster updates, may have bugs).
-        #[arg(long, conflicts_with_all = ["stable", "enterprise"])]
-        alpha: bool,
-        /// Switch to the stable release channel (default, weekly releases).
-        #[arg(long, conflicts_with_all = ["alpha", "enterprise"])]
-        stable: bool,
-        /// Switch to the enterprise release channel.
-        #[arg(long, conflicts_with_all = ["alpha", "stable"], hide = true)]
-        enterprise: bool,
-        /// Internal: what spawned this `grok update` (`user_command`, `auto_background`, `leader_converge`). Hidden.
-        #[arg(long, hide = true)]
-        trigger: Option<String>,
-        /// Internal compat alias for `--trigger=auto_background` (older parents still spawn children with it).
-        #[arg(long, hide = true)]
-        auto: bool,
-    },
     /// Print version information
     #[command(visible_alias = "v")]
     Version {
@@ -122,143 +27,14 @@ See ~/.grok/README.md for more information.
         #[arg(long)]
         json: bool,
     },
-    /// Generate shell completion scripts (bash, zsh, fish, powershell, ...)
-    Completions {
-        /// Target shell
-        #[arg(value_enum)]
-        shell: Shell,
-    },
-    /// Manage git worktrees
-    Worktree(crate::worktree_cmd::WorktreeArgs),
     /// Show what the grok home (~/.grok) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),
-    /// Expose this workspace to the Computer Hub (via the leader).
-    ///
-    /// Disabled by default and enabled server-side per account; set `GROK_WORKSPACE_COMMAND=1` to enable it locally for testing.
-    #[command(hide = true)]
-    Workspace(WorkspaceMgmtArgs),
-    /// Open the Agent Dashboard view at startup.
-    /// The dashboard shows every session, top-level and subagents.
-    /// Disabled when `[dashboard].enabled = false` in `~/.grok/config.toml` or when the `GROK_AGENT_DASHBOARD=0` env var is set.
-    Dashboard,
-}
-/// Arguments for the `wrap` subcommand: the command to run, then its args.
-#[derive(Debug, clap::Args, Clone)]
-pub struct WrapArgs {
-    /// Command to run, followed by its arguments (e.g. `docker exec -it my-container bash`).
-    /// On Unix a single quoted string or an aliased command runs via `$SHELL -i -c`.
-    #[arg(
-        required = true,
-        trailing_var_arg = true,
-        allow_hyphen_values = true,
-        value_name = "CMD"
-    )]
-    pub command: Vec<String>,
-}
-/// Targets a running leader process by PID (used by `grok leader` / `grok workspace`).
-#[derive(Debug, clap::Args, Clone, Default)]
-pub struct LeaderTargetArgs {
-    /// Leader process ID from `grok leader list`.
-    #[arg(long)]
-    pub pid: Option<u32>,
-}
-#[derive(Debug, clap::Args, Clone)]
-pub struct LeaderMgmtArgs {
-    #[command(subcommand)]
-    pub command: LeaderMgmtCommand,
-}
-#[derive(Debug, Subcommand, Clone)]
-pub enum LeaderMgmtCommand {
-    /// List running leader processes
-    List {
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show details for a leader process
-    Info {
-        #[command(flatten)]
-        target: LeaderTargetArgs,
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Stop all running leader processes
-    Kill,
-}
-#[derive(Debug, clap::Args, Clone)]
-pub struct WorkspaceMgmtArgs {
-    #[command(subcommand)]
-    pub command: WorkspaceMgmtCommand,
-}
-#[derive(Debug, Subcommand, Clone)]
-pub enum WorkspaceMgmtCommand {
-    /// Start (or update) the workspace-to-hub exposure.
-    Start(WorkspaceStartArgs),
-    /// Drain and disconnect from the hub, keeping the exposure warm.
-    Pause {
-        #[command(flatten)]
-        target: LeaderTargetArgs,
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Reconnect a paused exposure to the hub.
-    Resume {
-        #[command(flatten)]
-        target: LeaderTargetArgs,
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Stop exposing the workspace (the leader keeps running).
-    Stop {
-        #[command(flatten)]
-        target: LeaderTargetArgs,
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Restart the exposure (stop, then start with the given options).
-    Restart(WorkspaceStartArgs),
-    /// Show the current workspace-exposure status.
-    #[command(visible_alias = "list")]
-    Status {
-        #[command(flatten)]
-        target: LeaderTargetArgs,
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
-}
-#[derive(Debug, clap::Args, Clone)]
-pub struct WorkspaceStartArgs {
-    /// Computer Hub WebSocket URL (default: `[hub].url`, then the prod hub).
-    #[arg(long, value_name = "URL")]
-    pub hub_url: Option<String>,
-    /// Workspace root directory to expose. Defaults to the current directory.
-    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
-    pub cwd: Option<PathBuf>,
-    /// Force leader mode for this command, overriding config.
-    #[arg(long, conflicts_with = "no_leader")]
-    pub leader: bool,
-    /// Refuse to start even when config enables leader mode.
-    #[arg(long, conflicts_with = "leader")]
-    pub no_leader: bool,
-    /// Emit machine-readable JSON output.
-    #[arg(long)]
-    pub json: bool,
 }
 /// Arguments for the `agent` subcommand.
 #[derive(Debug, clap::Args, Clone)]
 pub struct AgentArgs {
-    /// Run authentication before starting the agent
-    #[arg(
-        long = "reauth",
-        visible_alias = "--reauthenticate",
-        default_value = "false"
-    )]
+    #[arg(skip)]
     pub reauthenticate: bool,
     /// Model ID to use
     #[arg(short = 'm', long = "model", value_name = "MODEL")]
@@ -271,29 +47,20 @@ pub struct AgentArgs {
         overrides_with = "reasoning_effort"
     )]
     pub reasoning_effort: Option<String>,
-    /// Auto-approve all tool executions
-    #[arg(long = "always-approve", alias = "yolo")]
+    #[arg(skip)]
     pub yolo: bool,
     /// Path to an agent profile file.
     #[arg(long = "agent-profile", value_name = "PATH")]
     pub agent_profile: Option<PathBuf>,
-    /// Load a plugin from this directory for this process only (repeatable).
-    /// Highest-priority plugin scope; always trusted: hooks and MCP servers activate without a prompt.
-    /// Used by the Agent SDKs to inject per-connection plugins.
-    #[arg(long = "plugin-dir", value_name = "DIR", value_hint = ValueHint::DirPath)]
+    #[arg(skip)]
     pub plugin_dirs: Vec<PathBuf>,
-    /// Connect to a shared leader process instead of starting a new agent.
-    /// Allows multiple clients to share one backend.
-    /// Defaults to [cli] use_leader in config.toml.
-    #[arg(long, conflicts_with = "no_leader")]
+    #[arg(skip)]
     pub leader: bool,
-    /// Start a new agent even when config enables leader mode.
-    #[arg(long, conflicts_with = "leader")]
+    #[arg(skip)]
     pub no_leader: bool,
     #[command(flatten)]
     pub headless: HeadlessArgs,
-    /// Override the CLI chat proxy base URL.
-    #[arg(long = "cli-chat-proxy-base-url")]
+    #[arg(skip)]
     pub cli_chat_proxy_base_url: Option<String>,
     /// Override the public xAI API base URL.
     #[arg(long = "xai-api-base-url")]
@@ -303,94 +70,23 @@ pub struct AgentArgs {
     pub mode: Option<AgentCmd>,
 }
 impl AgentArgs {
-    /// Canonicalized `--plugin-dir` paths, warning to stderr and skipping anything that isn't an existing directory.
-    /// stderr is safe: JSON-RPC uses stdout.
+    /// Third-party plugins are disabled; always returns an empty list.
     pub fn canonical_plugin_dirs(&self) -> Vec<PathBuf> {
-        self.plugin_dirs
-            .iter()
-            .filter_map(|p| match dunce::canonicalize(p) {
-                Ok(canonical) if canonical.is_dir() => Some(canonical),
-                Ok(_) => {
-                    eprintln!(
-                        "grok: --plugin-dir {}: not a directory; skipping",
-                        p.display()
-                    );
-                    None
-                }
-                Err(e) => {
-                    eprintln!("grok: --plugin-dir {}: {e}; skipping", p.display());
-                    None
-                }
-            })
-            .collect()
+        Vec::new()
     }
 }
 /// Agent sub-subcommands.
 #[derive(Debug, Subcommand, Clone)]
 pub enum AgentCmd {
-    /// Run the agent over stdio
+    /// Run the agent over stdio (ACP JSON-RPC)
     Stdio,
-    /// Run the agent headlessly over the Grok WebSocket relay
-    Headless(HeadlessArgs),
-    /// Run the agent as a WebSocket server
-    Serve(ServeArgs),
-    /// Run as the shared leader process for other clients
-    Leader(LeaderArgs),
 }
-/// WebSocket URL override arguments, used by headless / leader / serve modes.
 #[derive(Debug, clap::Args, Clone, Default)]
 pub struct HeadlessArgs {
-    #[arg(long = "grok-ws-origin")]
+    #[arg(skip)]
     pub grok_ws_origin: Option<String>,
-    #[arg(long = "grok-ws-url")]
+    #[arg(skip)]
     pub grok_ws_url: Option<String>,
-}
-/// Arguments for the `agent serve` subcommand.
-#[derive(Debug, clap::Args, Clone)]
-pub struct ServeArgs {
-    /// Address for the server to listen on
-    #[arg(long, default_value = "127.0.0.1:2419")]
-    pub bind: SocketAddr,
-    /// Secret token for client authentication (auto-generated if not provided)
-    #[arg(long, env = "GROK_AGENT_SECRET")]
-    pub secret: Option<String>,
-    /// Remote agent URL for proxy mode
-    #[arg(long)]
-    pub remote: Option<String>,
-    /// Authentication and WebSocket URL overrides
-    #[command(flatten)]
-    pub headless: HeadlessArgs,
-}
-impl ServeArgs {
-    /// Get the secret, generating a random one if not provided.
-    pub fn get_secret(&self) -> String {
-        self.secret
-            .clone()
-            .unwrap_or_else(|| generate_random_key(12))
-    }
-}
-/// Generate a random alphanumeric key of the given length.
-fn generate_random_key(len: usize) -> String {
-    let raw = uuid::Uuid::new_v4().to_string().replace('-', "");
-    raw.chars().cycle().take(len).collect()
-}
-/// Arguments for the `agent leader` subcommand.
-#[derive(Debug, clap::Args, Clone)]
-pub struct LeaderArgs {
-    /// Keep the leader running after the last client disconnects.
-    #[arg(long)]
-    pub no_exit_on_disconnect: bool,
-    /// Defer the grok.com relay WebSocket until the first headless IPC client registers.
-    /// Without this flag the leader connects the relay eagerly at startup.
-    /// Passed by leaders auto-spawned from interactive clients (TUI/IDE), which only need the relay if a headless client appears.
-    #[arg(long)]
-    pub relay_on_demand: bool,
-    /// Disable periodic auto-update checks for the leader.
-    #[arg(long)]
-    pub no_auto_update: bool,
-    /// All environment URL overrides (passed from follower process)
-    #[command(flatten)]
-    pub headless: HeadlessArgs,
 }
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -420,15 +116,7 @@ pub struct PagerArgs {
     /// Working directory.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
-    /// Use a custom leader socket path instead of the default `~/.grok/leader.sock`.
-    /// A local/branch build can thus run an isolated leader without colliding with the default one already running on the machine
-    /// Name it `~/.grok/leader-*.sock` to keep `grok leader list/kill` able to find it; any other location works but won't be auto-discovered
-    #[arg(
-        long = "leader-socket",
-        value_name = "PATH",
-        global = true,
-        value_hint = ValueHint::FilePath
-    )]
+    #[arg(skip)]
     pub leader_socket: Option<PathBuf>,
     /// Enable debug logging.
     #[arg(long = "debug", global = true)]
@@ -441,15 +129,9 @@ pub struct PagerArgs {
         value_hint = ValueHint::FilePath
     )]
     pub debug_file: Option<PathBuf>,
-    /// Auto-approve all tool executions.
-    #[clap(
-        long = "always-approve",
-        alias = "yolo",
-        alias = "dangerously-skip-permissions"
-    )]
+    #[arg(skip)]
     pub yolo: bool,
-    /// Trust this folder and persist the decision to the trust store.
-    #[arg(long = "trust", alias = "trust-folder", hide = true)]
+    #[arg(skip)]
     pub trust: bool,
     /// Permission allow rule (compat alias: --allowedTools).
     #[arg(
@@ -500,9 +182,7 @@ pub struct PagerArgs {
     /// Output format for headless mode.
     #[clap(long = "output-format", value_enum, default_value = "plain")]
     pub output_format: OutputFormat,
-    /// Emit incremental `stream_event` lines (text/thinking deltas) alongside whole messages.
-    /// Only affects `--output-format streaming-messages-json`.
-    #[clap(long = "include-partial-messages")]
+    #[arg(skip)]
     pub include_partial_messages: bool,
     /// JSON Schema for structured output. When set, the model is constrained to produce JSON matching this schema.
     /// Implies --output-format json.
@@ -583,21 +263,13 @@ pub struct PagerArgs {
     /// When resuming (`--resume` / `--continue`), create a new session ID instead of reusing the original (optionally set via `--session-id`).
     #[arg(long = "fork-session")]
     pub fork_session: bool,
-    /// Start the session in a new git worktree, optionally named.
-    /// With `--resume` of a remote session, pass `--restore-code` to apply the snapshot codebase (conversation is restored either way).
-    #[arg(short = 'w', long = "worktree", num_args = 0..= 1, default_missing_value = "")]
+    #[arg(skip)]
     pub worktree: Option<String>,
-    /// Branch, tag, or commit to base the worktree on (with `--worktree`).
-    /// Defaults to the current HEAD of the source checkout when omitted.
-    #[arg(long = "worktree-ref", visible_alias = "ref", requires = "worktree")]
+    #[arg(skip)]
     pub worktree_ref: Option<String>,
-    /// Restore the original session's repository snapshot when resuming.
-    /// Remote sessions require `--worktree` (never checks out into the current directory).
-    /// Without this flag, resume restores conversation only.
-    #[arg(long = "restore-code", requires = "resume_session")]
+    #[arg(skip)]
     pub restore_code: bool,
-    /// Disable plan mode.
-    #[arg(long = "no-plan")]
+    #[arg(skip)]
     pub no_plan: bool,
     /// Own a local `workspace_server` (replaces remote sandbox). Requires `--chat`.
     ///
@@ -620,9 +292,8 @@ pub struct PagerArgs {
         requires = "chat"
     )]
     pub local_workspace_attach: Option<String>,
-    /// Cwd override for local-workspace attach/own. Requires `--chat`.
     #[cfg(feature = "local-workspace")]
-    #[arg(long = "local-workspace-cwd", value_name = "PATH", requires = "chat")]
+    #[arg(skip)]
     pub local_workspace_cwd: Option<PathBuf>,
     /// Disable subagent spawning.
     #[arg(long = "no-subagents")]
@@ -630,24 +301,11 @@ pub struct PagerArgs {
     /// Disable structured question prompts from the agent.
     #[arg(long = "no-ask-user", hide = true)]
     pub no_ask_user: bool,
-    /// Legacy compatibility flag for enabling cross-session memory.
-    #[arg(
-        long = "experimental-memory",
-        conflicts_with = "no_memory",
-        hide = true
-    )]
+    #[arg(skip)]
     pub experimental_memory: bool,
-    /// Legacy compatibility flag for disabling cross-session memory.
-    #[arg(
-        long = "no-memory",
-        conflicts_with = "experimental_memory",
-        hide = true
-    )]
+    #[arg(skip)]
     pub no_memory: bool,
-    /// Run a memory flush after the headless turn (or instead of a prompt when resuming). Calls `x.ai/memory/flush` and waits for the flush LLM.
-    /// resuming). Calls `x.ai/memory/flush` and waits for the flush LLM.
-    /// Headless only: `/flush` as `-p` text is not a reliable flush trigger.
-    #[arg(long = "memory-flush", hide = true)]
+    #[arg(skip)]
     pub memory_flush: bool,
     /// Agent name or definition file path.
     #[arg(long = "agent", value_name = "NAME")]
@@ -668,58 +326,27 @@ pub struct PagerArgs {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub max_turns: Option<u32>,
-    /// Permission mode.
-    #[arg(
-        long = "permission-mode",
-        value_name = "MODE",
-        value_parser = clap::builder::PossibleValuesParser::new(
-            xai_grok_shell::agent::config::PermissionMode::VALID_VALUES
-        )
-    )]
+    #[arg(skip)]
     pub permission_mode_flag: Option<String>,
-    /// Disable web search and web fetch tools.
-    #[arg(long = "disable-web-search")]
+    #[arg(skip)]
     pub disable_web_search: bool,
-    /// Exit as soon as the first agent turn ends, without waiting for pending background bash/monitor tasks or background subagents (headless only).
-    /// Use this for fast scripts that only need the first turn's text.
-    /// Does not wait for server-side auto-wake output or persistent monitors (those hit the timeout).
-    #[arg(long = "no-wait-for-background", hide = true)]
+    #[arg(skip)]
     pub no_wait_for_background: bool,
-    /// Max seconds to wait for background work after the first turn ends (headless only).
-    /// Applies to bash/monitor `task_completed`, background subagents (`SubagentFinished`), and any still-running non-persistent work.
-    /// Persistent `monitor(persistent:true)` never completes and always waits the full timeout.
-    #[arg(
-        long = "background-wait-timeout",
-        value_name = "SECS",
-        default_value = "600",
-        conflicts_with = "no_wait_for_background",
-        hide = true,
-        value_parser = clap::value_parser!(u64).range(1..)
-    )]
+    #[arg(skip = 600u64)]
     pub background_wait_timeout_secs: u64,
-    /// Sandbox profile for filesystem and network access.
-    #[arg(long, env = "GROK_SANDBOX", value_name = "PROFILE")]
+    #[arg(skip)]
     pub sandbox: Option<String>,
-    /// Session storage mode: local or writeback.
-    #[arg(long = "storage-mode", value_name = "MODE", hide = true)]
+    #[arg(skip)]
     pub storage_mode: Option<String>,
-    /// Override the client identifier sent to the agent.
-    #[arg(long = "client-identifier", value_name = "ID", hide = true)]
+    #[arg(skip)]
     pub client_identifier: Option<String>,
-    /// Hunk tracker mode: agent_only, all_dirty, or off ("disabled" is an alias for off, which turns the hunk tracker off entirely).
-    #[arg(long = "hunk-tracker-mode", value_name = "MODE", hide = true)]
-    pub hunk_tracker_mode: Option<String>,
-    /// Enable terminal support for the agent.
-    #[arg(long = "terminal", hide = true)]
+    #[arg(skip)]
     pub terminal: bool,
-    /// Enable client-side file reads.
-    #[arg(long = "fs-read", hide = true)]
+    #[arg(skip)]
     pub fs_read: bool,
-    /// Enable client-side file writes.
-    #[arg(long = "fs-write", hide = true)]
+    #[arg(skip)]
     pub fs_write: bool,
-    /// Disable automatic updates for this session.
-    #[arg(long = "no-auto-update", hide = true)]
+    #[arg(skip)]
     pub no_auto_update: bool,
     /// Enable the runtime turn-end TodoGate for this session.
     /// Session-scoped (not persisted).
@@ -729,35 +356,23 @@ pub struct PagerArgs {
     /// Set the installer field in config.toml.
     #[arg(long = "installer", value_name = "VALUE", hide = true)]
     pub installer: Option<String>,
-    /// Run inline instead of using the terminal alternate screen.
-    #[arg(long = "no-alt-screen")]
+    #[arg(skip)]
     pub no_alt_screen: bool,
-    /// Experimental: scrollback-native rendering.
-    /// Finalized blocks are printed into the terminal's native scrollback (use the terminal's own scroll / selection).
-    /// Session-scoped only, does not write config.
-    #[arg(long = "minimal")]
+    #[arg(skip)]
     pub minimal: bool,
-    /// Open in the standard fullscreen TUI for this session, overriding a config `[ui] screen_mode = "minimal"` preference.
-    /// Session-scoped only, does not write config.
-    /// Fullscreen-vs-inline still follows the alt-screen policy (--no-alt-screen, [terminal] alt_screen, terminal auto-detection).
-    #[arg(long = "fullscreen", conflicts_with = "minimal")]
+    #[arg(skip)]
     pub fullscreen: bool,
-    /// Write sampling events to ~/.grok/logs/sampling.jsonl.
-    #[arg(long = "log-sampling", env = "GROK_LOG_SAMPLING", hide = true)]
+    #[arg(skip)]
     pub log_sampling: bool,
-    /// Show the login screen even when credentials are already available.
-    #[arg(long = "force-login", hide = true)]
+    #[arg(skip)]
     pub force_login: bool,
-    /// Use OAuth when the welcome screen starts authentication.
-    #[arg(long = "oauth")]
+    #[arg(skip)]
     pub oauth: bool,
-    /// Connect to a shared leader process.
-    #[arg(long, conflicts_with = "no_leader", hide = true)]
+    #[arg(skip)]
     pub leader: bool,
-    /// Run standalone even when leader mode is configured.
-    #[arg(long, conflicts_with = "leader", hide = true)]
+    #[arg(skip)]
     pub no_leader: bool,
-    /// Initial prompt for the interactive session, e.g. `grok "fix the bug"` or `grok --worktree=feat "create this feature"`.
+    /// Initial prompt for the interactive session, e.g. `grok "fix the bug"`.
     #[arg(
         value_name = "PROMPT",
         conflicts_with_all = &["single",
@@ -1028,456 +643,5 @@ impl PagerArgs {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn version_flags_parse_as_early_intent_without_exiting() {
-        for flag in ["--version", "-v", "-V"] {
-            let args = PagerArgs::try_parse_from(["grok", flag]).expect("version flag parses");
-            assert!(args.version, "{flag} must set the early version intent");
-            assert!(args.command.is_none());
-        }
-    }
-    #[test]
-    fn ordinary_and_doctor_parsing_do_not_set_version_intent() {
-        assert!(!PagerArgs::try_parse_from(["grok"]).unwrap().version);
-        assert!(
-            !PagerArgs::try_parse_from(["grok", "doctor"])
-                .unwrap()
-                .version
-        );
-        assert!(matches!(
-            PagerArgs::try_parse_from(["grok", "version"])
-                .unwrap()
-                .command,
-            Some(Command::Version { json: false })
-        ));
-    }
-    #[test]
-    fn doctor_accepts_report_and_explicit_fix_forms() {
-        let bare = PagerArgs::try_parse_from(["grok", "doctor"]).expect("bare doctor parses");
-        assert!(matches!(
-            bare.command,
-            Some(Command::Doctor(crate::doctor_cmd::DoctorArgs {
-                json: false,
-                command: None,
-            }))
-        ));
-        let json =
-            PagerArgs::try_parse_from(["grok", "doctor", "--json"]).expect("doctor --json parses");
-        assert!(matches!(
-            json.command,
-            Some(Command::Doctor(crate::doctor_cmd::DoctorArgs {
-                json: true,
-                command: None,
-            }))
-        ));
-        for id in [
-            "terminal.ssh-wrap",
-            "tmux-clipboard",
-            "terminal.dcs-passthrough",
-            "tmux-extended-keys",
-        ] {
-            let fix = PagerArgs::try_parse_from(["grok", "doctor", "fix", id, "--yes"])
-                .expect("doctor fix parses");
-            assert!(matches!(
-                fix.command,
-                Some(Command::Doctor(crate::doctor_cmd::DoctorArgs {
-                    json: false,
-                    command: Some(crate::doctor_cmd::DoctorCommand::Fix(
-                        crate::doctor_cmd::FixArgs { id: Some(ref parsed), yes: true }
-                    )),
-                })) if parsed == id
-            ));
-        }
-        let list = PagerArgs::try_parse_from(["grok", "doctor", "fix"])
-            .expect("doctor fix without an ID lists applicable fixes");
-        assert!(matches!(
-            list.command,
-            Some(Command::Doctor(crate::doctor_cmd::DoctorArgs {
-                json: false,
-                command: Some(crate::doctor_cmd::DoctorCommand::Fix(
-                    crate::doctor_cmd::FixArgs {
-                        id: None,
-                        yes: false
-                    }
-                )),
-            }))
-        ));
-        for unsupported in [
-            vec!["grok", "doctor", "all"],
-            vec!["grok", "doctor", "fix", "ssh-wrap", "extra"],
-            vec!["grok", "doctor", "fix", "--yes"],
-            vec!["grok", "doctor", "--json", "fix", "terminal.ssh-wrap"],
-        ] {
-            let error = PagerArgs::try_parse_from(unsupported)
-                .expect_err("unsupported doctor form must fail");
-            assert_eq!(error.exit_code(), 2);
-        }
-    }
-    #[test]
-    fn resume_target_classifies_flags() {
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok"]).unwrap().resume_target(),
-            ResumeTarget::None
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "-c"])
-                .unwrap()
-                .resume_target(),
-            ResumeTarget::MostRecentForCwd
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "--resume"])
-                .unwrap()
-                .resume_target(),
-            ResumeTarget::MostRecentForCwd
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "--resume", "sess-1"])
-                .unwrap()
-                .resume_target(),
-            ResumeTarget::SessionId("sess-1".to_string())
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "-s", "sess-2"])
-                .unwrap()
-                .resume_target(),
-            ResumeTarget::None
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "-r", "old", "--fork-session"])
-                .unwrap()
-                .resume_target(),
-            ResumeTarget::SessionId("old".to_string())
-        );
-    }
-    /// The screen-mode flags are mutually exclusive.
-    /// The pair exists so one can override the other's sticky config value; accepting both in one invocation would be ambiguous.
-    #[test]
-    fn minimal_and_fullscreen_flags_conflict() {
-        let args = PagerArgs::try_parse_from(["grok", "--minimal"]).unwrap();
-        assert!(args.minimal && !args.fullscreen);
-        let args = PagerArgs::try_parse_from(["grok", "--fullscreen"]).unwrap();
-        assert!(args.fullscreen && !args.minimal);
-        let err = PagerArgs::try_parse_from(["grok", "--minimal", "--fullscreen"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
-    #[test]
-    fn agent_plugin_dir_repeatable_and_canonicalized() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("plugin");
-        std::fs::create_dir(&dir).unwrap();
-        let file = tmp.path().join("file.txt");
-        std::fs::write(&file, "x").unwrap();
-        let missing = tmp.path().join("missing");
-        let args = PagerArgs::try_parse_from([
-            "grok".as_ref(),
-            "agent".as_ref(),
-            "--no-leader".as_ref(),
-            "--plugin-dir".as_ref(),
-            dir.as_os_str(),
-            "--plugin-dir".as_ref(),
-            file.as_os_str(),
-            "--plugin-dir".as_ref(),
-            missing.as_os_str(),
-            "stdio".as_ref(),
-        ])
-        .unwrap();
-        let Some(Command::Agent(agent)) = args.command else {
-            panic!("expected agent subcommand");
-        };
-        assert_eq!(agent.plugin_dirs, vec![dir.clone(), file, missing]);
-        assert!(matches!(agent.mode, Some(AgentCmd::Stdio)));
-        assert!(agent.no_leader);
-        assert_eq!(
-            agent.canonical_plugin_dirs(),
-            vec![dunce::canonicalize(&dir).unwrap()]
-        );
-    }
-    #[test]
-    fn resolve_startup_sandbox_cases() {
-        use SandboxStartup::{Apply, Conflict};
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(Some("strict"), None),
-            Apply(Some("strict".to_string()))
-        );
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(Some("workspace"), Some("workspace".to_string())),
-            Apply(Some("workspace".to_string()))
-        );
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(Some("read-only"), Some("workspace".to_string())),
-            Conflict {
-                requested: "read-only".to_string(),
-                saved: "workspace".to_string(),
-            }
-        );
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(None, Some("workspace".to_string())),
-            Apply(Some("workspace".to_string()))
-        );
-        assert_eq!(PagerArgs::resolve_startup_sandbox(None, None), Apply(None));
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(Some("readonly"), Some("read-only".to_string())),
-            Apply(Some("readonly".to_string()))
-        );
-        assert_eq!(
-            PagerArgs::resolve_startup_sandbox(Some("none"), Some("off".to_string())),
-            Apply(Some("none".to_string()))
-        );
-    }
-    #[test]
-    fn startup_sandbox_profile_no_resume() {
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "--sandbox", "strict"])
-                .unwrap()
-                .startup_sandbox_profile(None),
-            SandboxStartup::Apply(Some("strict".to_string()))
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok", "--sandbox", ""])
-                .unwrap()
-                .startup_sandbox_profile(None),
-            SandboxStartup::Apply(None)
-        );
-        assert_eq!(
-            PagerArgs::try_parse_from(["grok"])
-                .unwrap()
-                .startup_sandbox_profile(None),
-            SandboxStartup::Apply(None)
-        );
-    }
-    #[test]
-    fn launch_directory_anchoring_precedes_cwd_change() {
-        let args = PagerArgs::try_parse_from([
-            "grok",
-            "--leader-socket",
-            "relative.sock",
-            "--debug-file",
-            "relative.log",
-        ])
-        .unwrap()
-        .apply_cwd_from(Some(std::path::Path::new("/launch")))
-        .unwrap();
-        assert_eq!(
-            args.leader_socket.as_deref(),
-            Some(std::path::Path::new("/launch/relative.sock"))
-        );
-        assert_eq!(
-            args.debug_file.as_deref(),
-            Some(std::path::Path::new("/launch/relative.log"))
-        );
-    }
-    #[test]
-    fn launch_directory_anchoring_normalizes_dot_components() {
-        for (input, expected) in [
-            ("./leader.sock", "/launch/leader.sock"),
-            ("logs/../debug.log", "/launch/logs/../debug.log"),
-            ("../leader.sock", "/launch/../leader.sock"),
-        ] {
-            assert_eq!(
-                anchor_to_launch_dir(PathBuf::from(input), Some(std::path::Path::new("/launch"))),
-                PathBuf::from(expected),
-                "input: {input}"
-            );
-        }
-    }
-    #[test]
-    fn leader_socket_flag_parses_at_root() {
-        let args = PagerArgs::try_parse_from(["grok", "--leader-socket", "/tmp/leader-x.sock"])
-            .expect("--leader-socket parses at the root");
-        assert_eq!(
-            args.leader_socket.as_deref(),
-            Some(std::path::Path::new("/tmp/leader-x.sock"))
-        );
-    }
-    #[test]
-    fn leader_socket_flag_is_global_for_subcommands() {
-        let args = PagerArgs::try_parse_from([
-            "grok",
-            "agent",
-            "leader",
-            "--leader-socket",
-            "/tmp/leader-y.sock",
-        ])
-        .expect("--leader-socket parses after a subcommand (global)");
-        assert_eq!(
-            args.leader_socket.as_deref(),
-            Some(std::path::Path::new("/tmp/leader-y.sock"))
-        );
-    }
-    #[test]
-    fn leader_socket_flag_defaults_to_none() {
-        let args = PagerArgs::try_parse_from(["grok"]).expect("bare grok parses");
-        assert!(args.leader_socket.is_none());
-    }
-    #[test]
-    fn leader_mgmt_list_info_kill_parse() {
-        let list = PagerArgs::try_parse_from(["grok", "leader", "list", "--json"])
-            .expect("grok leader list --json");
-        assert!(matches!(
-            list.command,
-            Some(Command::Leader(LeaderMgmtArgs {
-                command: LeaderMgmtCommand::List { json: true },
-            }))
-        ));
-        let info = PagerArgs::try_parse_from(["grok", "leader", "info", "--pid", "42"])
-            .expect("grok leader info --pid");
-        assert!(matches!(
-            info.command,
-            Some(Command::Leader(LeaderMgmtArgs {
-                command: LeaderMgmtCommand::Info {
-                    target: LeaderTargetArgs { pid: Some(42) },
-                    json: false,
-                },
-            }))
-        ));
-        let kill = PagerArgs::try_parse_from(["grok", "leader", "kill"]).expect("grok leader kill");
-        assert!(matches!(
-            kill.command,
-            Some(Command::Leader(LeaderMgmtArgs {
-                command: LeaderMgmtCommand::Kill,
-            }))
-        ));
-        assert!(PagerArgs::try_parse_from(["grok", "leader", "profile"]).is_err());
-    }
-    #[test]
-    fn debug_file_flag_parses_and_is_global() {
-        let root = PagerArgs::try_parse_from(["grok", "--debug-file", "/tmp/fire.txt"])
-            .expect("--debug-file parses at the root");
-        assert_eq!(
-            root.debug_file.as_deref(),
-            Some(std::path::Path::new("/tmp/fire.txt"))
-        );
-        let sub =
-            PagerArgs::try_parse_from(["grok", "agent", "stdio", "--debug-file", "/tmp/f.txt"])
-                .expect("--debug-file parses after a subcommand (global)");
-        assert_eq!(
-            sub.debug_file.as_deref(),
-            Some(std::path::Path::new("/tmp/f.txt"))
-        );
-    }
-    #[test]
-    fn debug_file_flag_defaults_to_none() {
-        let args = PagerArgs::try_parse_from(["grok"]).expect("bare grok parses");
-        assert!(args.debug_file.is_none());
-    }
-    #[test]
-    fn positional_prompt_seeds_interactive_session() {
-        let args =
-            PagerArgs::try_parse_from(["grok", "fix the bug"]).expect("positional prompt parses");
-        assert_eq!(args.initial_prompt(), Some("fix the bug"));
-        assert!(args.command.is_none());
-        assert!(args.single.is_none());
-    }
-    #[test]
-    fn bare_grok_has_no_initial_prompt() {
-        let args = PagerArgs::try_parse_from(["grok"]).expect("bare grok parses");
-        assert_eq!(args.initial_prompt(), None);
-    }
-    #[test]
-    fn initial_prompt_trims_and_ignores_whitespace_only() {
-        let args = PagerArgs::try_parse_from(["grok", "  spaced  "]).expect("padded prompt parses");
-        assert_eq!(args.initial_prompt(), Some("spaced"));
-        let blank = PagerArgs::try_parse_from(["grok", "   "]).expect("blank prompt parses");
-        assert_eq!(blank.initial_prompt(), None);
-    }
-    #[test]
-    fn subcommand_takes_precedence_over_positional_prompt() {
-        let args = PagerArgs::try_parse_from(["grok", "logout"]).expect("subcommand parses");
-        assert!(matches!(args.command, Some(Command::Logout)));
-        assert!(args.prompt.is_none());
-    }
-    #[test]
-    fn usage_command_parses_session_and_optional_turn() {
-        let session_only = PagerArgs::try_parse_from(["grok", "usage", "sess-1"])
-            .expect("grok usage <session-id>");
-        assert!(matches!(
-            session_only.command,
-            Some(Command::Usage(crate::usage_cmd::UsageArgs {
-                ref session_id,
-                turn: None,
-            })) if session_id == "sess-1"
-        ));
-        let with_turn = PagerArgs::try_parse_from(["grok", "usage", "sess-1", "3"])
-            .expect("grok usage <session-id> <turn>");
-        assert!(matches!(
-            with_turn.command,
-            Some(Command::Usage(crate::usage_cmd::UsageArgs {
-                ref session_id,
-                turn: Some(3),
-            })) if session_id == "sess-1"
-        ));
-    }
-    #[test]
-    fn positional_prompt_conflicts_with_headless_single() {
-        let err = PagerArgs::try_parse_from(["grok", "-p", "headless", "interactive"])
-            .expect_err("positional prompt + --single must conflict");
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
-    #[test]
-    fn worktree_flag_and_initial_prompt_combine() {
-        let a = PagerArgs::try_parse_from(["grok", "do the thing", "-w"])
-            .expect("prompt then bare -w parses");
-        assert_eq!(a.initial_prompt(), Some("do the thing"));
-        assert_eq!(a.worktree.as_deref(), Some(""));
-        let b = PagerArgs::try_parse_from(["grok", "--worktree=feat", "do the thing"])
-            .expect("--worktree=name + positional parses");
-        assert_eq!(b.initial_prompt(), Some("do the thing"));
-        assert_eq!(b.worktree.as_deref(), Some("feat"));
-        let c = PagerArgs::try_parse_from(["grok", "-w", "x"]).expect("-w x parses");
-        assert_eq!(c.worktree.as_deref(), Some("x"));
-        assert_eq!(c.initial_prompt(), None);
-    }
-    #[test]
-    fn trust_flag_parses_on_pager_and_alias() {
-        let bare = PagerArgs::try_parse_from(["grok"]).expect("bare grok parses");
-        assert!(!bare.trust);
-        let long = PagerArgs::try_parse_from(["grok", "--trust"]).expect("--trust parses");
-        assert!(long.trust);
-        let alias =
-            PagerArgs::try_parse_from(["grok", "--trust-folder"]).expect("--trust-folder parses");
-        assert!(alias.trust);
-    }
-    #[test]
-    fn reasoning_effort_and_effort_alias_parse_same_field() {
-        let long = PagerArgs::try_parse_from(["grok", "--reasoning-effort", "high"])
-            .expect("--reasoning-effort parses");
-        assert_eq!(long.reasoning_effort.as_deref(), Some("high"));
-        let alias =
-            PagerArgs::try_parse_from(["grok", "--effort", "high"]).expect("--effort alias parses");
-        assert_eq!(alias.reasoning_effort.as_deref(), Some("high"));
-    }
-    #[test]
-    fn reasoning_effort_accepts_max_and_remapped_ids() {
-        let max = PagerArgs::try_parse_from(["grok", "--effort", "max"]).expect("max parses");
-        assert_eq!(max.reasoning_effort.as_deref(), Some("max"));
-        let deep =
-            PagerArgs::try_parse_from(["grok", "--reasoning-effort", "deep"]).expect("deep parses");
-        assert_eq!(deep.reasoning_effort.as_deref(), Some("deep"));
-    }
-    #[test]
-    fn reasoning_effort_last_flag_wins_when_both_names_set() {
-        let args =
-            PagerArgs::try_parse_from(["grok", "--reasoning-effort", "low", "--effort", "high"])
-                .expect("both effort flag names parse");
-        assert_eq!(args.reasoning_effort.as_deref(), Some("high"));
-        let reverse =
-            PagerArgs::try_parse_from(["grok", "--effort", "high", "--reasoning-effort", "low"])
-                .expect("both effort flag names parse (reverse order)");
-        assert_eq!(reverse.reasoning_effort.as_deref(), Some("low"));
-    }
-    #[test]
-    fn agent_args_effort_alias_parses() {
-        let args = PagerArgs::try_parse_from(["grok", "agent", "--effort", "max", "stdio"])
-            .expect("agent --effort parses");
-        let Command::Agent(agent) = args.command.expect("agent subcommand") else {
-            panic!("expected agent subcommand");
-        };
-        assert_eq!(agent.reasoning_effort.as_deref(), Some("max"));
     }
 }

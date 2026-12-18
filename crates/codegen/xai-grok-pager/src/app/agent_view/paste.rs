@@ -143,10 +143,7 @@ impl AgentView {
         &mut self,
         clipboard_text: crate::app::actions::ClipboardTextRead,
     ) -> InputOutcome {
-        let tip_showing = self.ephemeral_tip.current_key()
-            == Some(crate::tips::clipboard_focus::CLIPBOARD_IMAGE_TIP_KEY);
-        self.ephemeral_tip
-            .clear(crate::tips::clipboard_focus::CLIPBOARD_IMAGE_TIP_KEY);
+        let tip_showing = false;
         if let Some(text) = clipboard_text.as_deref()
             && let Some((outcome, _)) = self.try_handle_dropped_paths_paste(text)
         {

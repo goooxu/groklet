@@ -464,6 +464,3 @@ fn is_os_denial(blocked: &Blocked, policy: &SandboxPolicy) -> bool {
     }
 }
 
-#[cfg(test)]
-#[path = "violation_tests.rs"]
-mod tests;

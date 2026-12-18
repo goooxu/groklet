@@ -947,16 +947,6 @@ impl AgentView {
         {
             return self.handle_agent_action_with_registry(ActionId::SendToBackground, registry);
         }
-        if let Event::Key(key) = ev
-            && key.kind != KeyEventKind::Release
-            && key!('y', CONTROL).matches(key)
-            && self.ephemeral_tip.current_key()
-                == Some(crate::tips::word_select::WORD_SELECT_TIP_KEY)
-            && self.ephemeral_tip_can_render()
-            && self.word_select_tip_prompt_snapshot.as_deref() == Some(self.prompt.text())
-        {
-            return InputOutcome::Action(Action::AcceptWordSelectTip);
-        }
         let outcome = match ev {
             Event::Key(key) if key.kind != KeyEventKind::Release => match self.active_pane {
                 AgentPane::Prompt => self.handle_prompt_key(key, registry, prompt_paging),
@@ -979,8 +969,6 @@ impl AgentView {
                     return InputOutcome::ActionThenForward(Action::FocusPrompt);
                 }
                 if self.active_pane == AgentPane::Prompt {
-                    self.ephemeral_tip
-                        .clear(crate::tips::clipboard_focus::CLIPBOARD_IMAGE_TIP_KEY);
                     self.btw_focused = false;
                     if let Some((outcome, _)) = self.try_handle_dropped_paths_paste(text) {
                         return outcome;

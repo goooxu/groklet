@@ -248,21 +248,13 @@ pub(crate) fn exec_screen_mode_relaunch(session_id: &str, want_minimal: bool) ->
     }
 }
 
-/// Parse a [`GROK_SCREEN_MODE_ENV`] or config `[ui] screen_mode` value (pure; unit-tested directly).
-/// Case- and whitespace-insensitive for the known tokens, matching [`crate::settings::canonical_screen_mode`].
-/// Unlike the settings canonicalizer, unknown / absent / legacy values (`default`, `auto`, empty) return `None`.
+/// Minimal is the sole screen mode in this build.
 pub(crate) fn parse_screen_mode(value: Option<&str>) -> Option<super::ScreenMode> {
     let raw = value?.trim();
     if raw.is_empty() {
         return None;
     }
-    if raw.eq_ignore_ascii_case("minimal") {
-        Some(super::ScreenMode::Minimal)
-    } else if raw.eq_ignore_ascii_case("fullscreen") || raw.eq_ignore_ascii_case("full") {
-        Some(super::ScreenMode::Fullscreen)
-    } else {
-        None
-    }
+    Some(super::ScreenMode::Minimal)
 }
 
 /// Consume the one-shot screen-mode override env (see [`GROK_SCREEN_MODE_ENV`]).
@@ -277,45 +269,23 @@ pub(crate) fn take_screen_mode_env_override() -> Option<super::ScreenMode> {
     parse_screen_mode(raw.as_deref().and_then(OsStr::to_str))
 }
 
-/// CLI > `[ui] screen_mode` > pager.toml `[terminal] minimal` > no preference.
-/// `Some(true)` means minimal, `Some(false)` means not minimal (explicit fullscreen).
-/// Choosing Fullscreen writes an explicit value so that soft default no longer applies.
+/// Minimal is always active in this Minimal-only build.
 pub(crate) fn effective_minimal_preference(
-    cli_minimal: bool,
-    cli_fullscreen: bool,
-    config_screen_mode: Option<&str>,
-    pager_toml_minimal: bool,
+    _cli_minimal: bool,
+    _cli_fullscreen: bool,
+    _config_screen_mode: Option<&str>,
+    _pager_toml_minimal: bool,
 ) -> Option<bool> {
-    if cli_minimal {
-        return Some(true);
-    }
-    if cli_fullscreen {
-        return Some(false);
-    }
-    match parse_screen_mode(config_screen_mode) {
-        Some(super::ScreenMode::Minimal) => Some(true),
-        Some(_) => Some(false),
-        None if pager_toml_minimal => Some(true),
-        None => None,
-    }
+    Some(true)
 }
 
-/// Env override > minimal flag/config > alt-screen policy.
+/// Minimal is the sole display mode in this build.
 pub(crate) fn resolve_screen_mode(
-    env_override: Option<super::ScreenMode>,
-    minimal_cli_or_config: bool,
-    alt_screen_wants_fullscreen: bool,
+    _env_override: Option<super::ScreenMode>,
+    _minimal_cli_or_config: bool,
+    _alt_screen_wants_fullscreen: bool,
 ) -> super::ScreenMode {
-    if let Some(forced) = env_override {
-        return forced;
-    }
-    if minimal_cli_or_config {
-        super::ScreenMode::Minimal
-    } else if alt_screen_wants_fullscreen {
-        super::ScreenMode::Fullscreen
-    } else {
-        super::ScreenMode::Inline
-    }
+    super::ScreenMode::Minimal
 }
 
 #[cfg(test)]

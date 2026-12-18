@@ -662,25 +662,8 @@ impl AgentView {
             if stash_undo_armed && let Some(outcome) = self.pop_stash_on_undo_key(key) {
                 return outcome;
             }
-            // The undo tip advertises ctrl+z; an undo keypress while it is on screen is the user acting on it
-            // Captured before the widget runs so a bare ctrl+z (no tip up, or the tip disabled) emits nothing
-            let undo_tip_accepted = crate::input::key::is_undo_key(key)
-                && self.ephemeral_tip.current_key()
-                    == Some(crate::tips::clear_detector::UNDO_TIP_KEY);
             match self.prompt.handle_key(key) {
                 PromptEvent::Edited => {
-                    if undo_tip_accepted {
-                        xai_grok_telemetry::session_ctx::log_event(
-                            xai_grok_telemetry::events::ContextualTip {
-                                tip: xai_grok_telemetry::events::ContextualTipKind::Undo,
-                                action: xai_grok_telemetry::events::ContextualTipAction::Accepted,
-                            },
-                        );
-                        // Retire the hint on the restore that consumed it (its "Input cleared" copy is now stale)
-                        // That mirrors the clipboard tip's clear-on-paste so one restore counts exactly one acceptance
-                        self.ephemeral_tip
-                            .clear(crate::tips::clear_detector::UNDO_TIP_KEY);
-                    }
                     // Check if the widget wants to open a line viewer (Ctrl-L or : on element).
                     if let Some(req) = self.prompt.pending_viewer_request.take() {
                         self.open_line_viewer(&req.path, req.initial_range);

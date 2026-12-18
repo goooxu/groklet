@@ -194,16 +194,8 @@ impl WorkspaceEnvironment {
 /// Resolve `(repo_root, origin_remote_url)` for `cwd` via libgit2; both `None` outside a git repository.
 /// The `origin` URL has embedded credentials stripped before it is stored.
 /// HTTPS remotes can carry a token in the userinfo, and this artifact is uploaded, so the raw URL must never be persisted.
-fn git_repo_facts(cwd: &Path) -> (Option<String>, Option<String>) {
-    let Ok(repo) = git2::Repository::discover(cwd) else {
-        return (None, None);
-    };
-    let repo_root = repo.workdir().map(|p| p.to_string_lossy().into_owned());
-    let remote_url = repo
-        .find_remote("origin")
-        .ok()
-        .and_then(|r| r.url().map(crate::session::git::strip_url_credentials));
-    (repo_root, remote_url)
+fn git_repo_facts(_cwd: &Path) -> (Option<String>, Option<String>) {
+    (None, None)
 }
 
 #[cfg(test)]

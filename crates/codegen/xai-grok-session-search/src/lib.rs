@@ -1,28 +1,116 @@
-//! Full-text search over local grok sessions, backed by a rebuildable SQLite FTS5 cache under `<grok home>/sessions/session_search.sqlite`.
-//!
-//! Layering, bottom up:
-//!
-//! - [`fts`] owns the schema, the BM25 query, and the fenced `meta` writes.
-//! - `recovery` classifies an unusable database file, quarantines it, and recreates an empty one; `db` adds the open-and-retry helpers on top.
-//! - `doc` turns a session plus its extracted text into an index document.
-//! - `bootstrap` runs the full reindex, held to one process at a time by a lease.
-//! - `manager` debounces per-session upserts and answers queries.
-//!
-//! The crate never reads the session store directly: a caller supplies a [`SessionSource`] and a [`ContentExtractor`].
-//! That keeps the `updates.jsonl` wire format owned by the store instead of duplicated here.
+//! Disabled session-search stub (SQLite FTS5 index stripped).
 
 #![deny(clippy::indexing_slicing)]
 
-mod bootstrap;
-mod db;
-mod doc;
-pub mod fts;
-mod manager;
-mod recovery;
-mod source;
+use std::io;
+use std::path::{Path, PathBuf};
 
-pub use manager::{
-    SearchIndexManager, SearchIndexStatus, SessionSearchRequest, SessionSearchResponse,
-    evict_session, execute_search,
-};
-pub use source::{ContentExtractor, IndexableSession, SessionSource, SessionSourceFactory};
+pub mod fts {
+    #[derive(Debug, Clone)]
+    pub struct SessionSearchRow {
+        pub session_id: String,
+        pub cwd: String,
+        pub title: String,
+        pub updated_at_unix: i64,
+        pub score: f32,
+        pub matched_fields: Vec<String>,
+        pub snippet: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct QueryResult {
+        pub results: Vec<SessionSearchRow>,
+        pub next_offset: Option<usize>,
+        pub total_estimate: Option<usize>,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexableSession {
+    pub session_id: String,
+    pub cwd: String,
+    pub updated_at_unix: i64,
+    pub title: String,
+    pub updates_path: Option<PathBuf>,
+}
+
+#[async_trait::async_trait]
+pub trait SessionSource: Send + Sync {
+    async fn list_sessions(&self) -> io::Result<Vec<IndexableSession>>;
+    async fn load_session(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> io::Result<Option<IndexableSession>>;
+}
+
+pub type SessionSourceFactory = fn(PathBuf) -> Box<dyn SessionSource>;
+pub type ContentExtractor = fn(&Path) -> io::Result<(String, u64)>;
+
+#[derive(Debug, Clone)]
+pub struct SessionSearchRequest {
+    pub query: String,
+    pub cwd: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+    pub include_content: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionSearchResponse {
+    pub results: Vec<fts::SessionSearchRow>,
+    pub next_offset: Option<usize>,
+    pub total_estimate: Option<usize>,
+    pub bootstrapping: bool,
+}
+
+impl SessionSearchResponse {
+    pub fn still_settling() -> Self {
+        Self {
+            results: Vec::new(),
+            next_offset: None,
+            total_estimate: Some(0),
+            bootstrapping: false,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::still_settling()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchIndexStatus {
+    pub bootstrapping: bool,
+    pub indexed: u64,
+    pub total: u64,
+    pub skipped: u64,
+    pub unchanged: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchIndexManager;
+
+impl SearchIndexManager {
+    pub fn start(_source_factory: SessionSourceFactory, _extract: ContentExtractor) -> Self {
+        Self
+    }
+
+    pub fn bootstrap_once(&self, _root: PathBuf) {}
+
+    pub fn status(&self) -> SearchIndexStatus {
+        SearchIndexStatus::default()
+    }
+
+    pub fn enqueue(&self, _root: PathBuf, _session_id: String, _cwd: String) {}
+}
+
+pub async fn execute_search(
+    _manager: Option<&SearchIndexManager>,
+    _root_dir: &Path,
+    _req: &SessionSearchRequest,
+) -> io::Result<SessionSearchResponse> {
+    Ok(SessionSearchResponse::empty())
+}
+
+pub async fn evict_session(_root_dir: &Path, _session_id: &str) {}

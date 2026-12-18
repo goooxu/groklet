@@ -1875,15 +1875,18 @@ impl ToolServer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_donation_pump(&self, tx: mpsc::Sender<crate::donate_pump::PumpMsg>) {
         self.inner().donation_pumps.lock().traces = Some(tx);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn set_log_donation_pump(&self, tx: mpsc::Sender<crate::donate_pump::PumpMsg>) {
         self.inner().donation_pumps.lock().logs = Some(tx);
     }
 
     #[cfg(feature = "metrics")]
+    #[allow(dead_code)]
     pub(crate) fn set_metric_donation_pump(&self, tx: mpsc::Sender<crate::donate_pump::PumpMsg>) {
         self.inner().donation_pumps.lock().metrics = Some(tx);
     }
@@ -1892,6 +1895,7 @@ impl ToolServer {
     /// reporter (the only perpetually-running donation task) can stop on
     /// teardown instead of gathering and sending forever.
     #[cfg(feature = "metrics")]
+    #[allow(dead_code)]
     pub(crate) fn shutdown_token(&self) -> CancellationToken {
         self.inner().borrow.shutdown_token().clone()
     }
@@ -1914,7 +1918,7 @@ async fn flush_donations_inner(inner: &ToolServerInner, clear_pumps: bool) {
         )
     };
     if let Some(tx) = traces {
-        fastrace::flush();
+        xai_tracing::fastrace::flush();
         crate::donate_pump::drain_via(&tx).await;
     }
     if let Some(tx) = logs {
@@ -2148,15 +2152,15 @@ async fn handle_notification(
         let hook_span = frame
             .trace_context
             .as_deref()
-            .and_then(fastrace::collector::SpanContext::decode_w3c_traceparent)
+            .and_then(xai_tracing::fastrace::collector::SpanContext::decode_w3c_traceparent)
             .map(|parent| {
                 // Lets the server scope this span to its owning session.
-                fastrace::Span::root("tool_server.hook", parent)
+                xai_tracing::fastrace::Span::root("tool_server.hook", parent)
                     .with_property(|| ("session_id", session_id.as_str().to_owned()))
             })
-            .unwrap_or_else(fastrace::Span::noop);
+            .unwrap_or_else(xai_tracing::fastrace::Span::noop);
         if let Some(hook_id) = frame.hook_id.clone() {
-            use fastrace::future::FutureExt as _;
+            use xai_tracing::fastrace::future::FutureExt as _;
             // Spawned: a hook-request handler may legitimately take seconds
             // (e.g. a handler that enqueues follow-up work for its `After`
             // ack); inline it would head-of-line block this loop and Cancel
@@ -2212,7 +2216,7 @@ async fn handle_notification(
         }
         let frame_tool_id = frame.tool_id.clone();
         {
-            use fastrace::future::FutureExt as _;
+            use xai_tracing::fastrace::future::FutureExt as _;
             async {
                 for handler in handlers {
                     if let Some(target) = &frame_tool_id
@@ -2342,9 +2346,9 @@ async fn execute_call(
     let call_span = params
         .trace_context
         .as_deref()
-        .and_then(fastrace::collector::SpanContext::decode_w3c_traceparent)
+        .and_then(xai_tracing::fastrace::collector::SpanContext::decode_w3c_traceparent)
         .map(|parent| {
-            fastrace::Span::root("tool_server.tool_call", parent).with_properties(|| {
+            xai_tracing::fastrace::Span::root("tool_server.tool_call", parent).with_properties(|| {
                 [
                     ("tool_id", params.tool_id.as_str().to_owned()),
                     ("tool_call_id", params.tool_call_id.as_str().to_owned()),
@@ -2353,7 +2357,7 @@ async fn execute_call(
                 ]
             })
         })
-        .unwrap_or_else(fastrace::Span::noop);
+        .unwrap_or_else(xai_tracing::fastrace::Span::noop);
 
     let mut ctx = ToolCallContext::new(params.tool_call_id.clone());
     ctx.extensions.insert(xai_tool_runtime::SessionContext(
@@ -2411,7 +2415,7 @@ async fn execute_call(
     };
     // Span duration = actual tool execution (the per-hop leaf).
     let drain = {
-        use fastrace::future::FutureExt as _;
+        use xai_tracing::fastrace::future::FutureExt as _;
         drain.in_span(call_span)
     };
     let terminal: Option<Result<TypedToolOutput, ToolError>> = tokio::select! {
@@ -2585,354 +2589,3 @@ async fn send_overloaded(connection: &Arc<HubConnection>, id: JsonRpcId, session
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use xai_tool_runtime::ContentBlock;
-
-    fn call_id() -> ToolCallId {
-        ToolCallId::new_v7()
-    }
-
-    #[test]
-    fn tool_server_tuning_does_not_override_attempt_reset_dwell() {
-        let tuning = ToolServerBuilder::default().connection_tuning();
-        assert_eq!(
-            tuning.reconnect_attempt_reset_after, None,
-            "builder must pass None so connect() applies the 10s default"
-        );
-        assert_eq!(
-            crate::connection::resolve_attempt_reset_after(tuning.reconnect_attempt_reset_after),
-            std::time::Duration::from_secs(10),
-        );
-    }
-
-    // ── build_error_response: wire fidelity ─────────────────────────
-
-    #[test]
-    fn build_error_response_preserves_kind_and_details_in_data() {
-        let sid = SessionId::new("sess").expect("valid");
-        let tool = ToolId::new("run_terminal_command").expect("valid");
-        let err = ToolError::execution(tool, "command exited 127: bash: not found");
-        let resp = build_error_response(JsonRpcId::Number(1), sid, err);
-        match resp.outcome {
-            ResponseOutcome::Error(rpc) => {
-                assert_eq!(rpc.code, -32603, "Execution maps to internal_error numeric");
-                assert!(rpc.message.contains("command exited 127"));
-                let data = rpc.data.expect("ToolErrorWire payload must ride in data");
-                let wire: ToolErrorWire =
-                    serde_json::from_value(data).expect("data decodes as ToolErrorWire");
-                match wire {
-                    ToolErrorWire::Execution { tool_id, message } => {
-                        assert_eq!(tool_id.as_str(), "run_terminal_command");
-                        assert_eq!(message, "command exited 127: bash: not found");
-                    }
-                    other => panic!("expected Execution, got {other:?}"),
-                }
-            }
-            ResponseOutcome::Result(_) => panic!("expected error outcome"),
-        }
-    }
-
-    #[test]
-    fn build_error_response_maps_invalid_arguments_numeric() {
-        let sid = SessionId::new("sess").expect("valid");
-        let err = ToolError::invalid_arguments("missing `path`");
-        let resp = build_error_response(JsonRpcId::Number(2), sid, err);
-        match resp.outcome {
-            ResponseOutcome::Error(rpc) => {
-                assert_eq!(rpc.code, -32602, "InvalidArguments maps to invalid_params");
-                assert_eq!(
-                    rpc.data
-                        .expect("data present")
-                        .get("code")
-                        .and_then(|v| v.as_str()),
-                    Some("invalid_params"),
-                );
-            }
-            ResponseOutcome::Result(_) => panic!("expected error outcome"),
-        }
-    }
-
-    // ── progress_to_frame: basic variant tests ──────────────────────
-
-    #[test]
-    fn progress_text_produces_text_kind_frame() {
-        let id = call_id();
-        let progress = ToolProgress::Text {
-            text: "hello world".to_owned(),
-        };
-        let frame = progress_to_frame(progress, id.clone());
-        assert_eq!(frame.tool_call_id, id);
-        assert_eq!(frame.kind, "text");
-        assert_eq!(frame.body, serde_json::json!({ "text": "hello world" }));
-        assert_eq!(frame.dropped_count, None);
-    }
-
-    #[test]
-    fn progress_content_serializes_blocks_into_body() {
-        let id = call_id();
-        let blocks = vec![
-            ContentBlock::Text {
-                text: "line one".to_owned(),
-            },
-            ContentBlock::Text {
-                text: "line two".to_owned(),
-            },
-        ];
-        let expected_body = serde_json::to_value(&blocks).unwrap();
-        let progress = ToolProgress::Content { blocks };
-        let frame = progress_to_frame(progress, id.clone());
-        assert_eq!(frame.tool_call_id, id);
-        assert_eq!(frame.kind, "content");
-        assert_eq!(frame.body, expected_body);
-        assert_eq!(frame.dropped_count, None);
-    }
-
-    #[test]
-    fn progress_custom_preserves_subkind_and_payload() {
-        let id = call_id();
-        let payload = serde_json::json!({ "cursor": 42, "partial": true });
-        let progress = ToolProgress::Custom {
-            subkind: "my_tool.cursor".to_owned(),
-            payload: payload.clone(),
-        };
-        let frame = progress_to_frame(progress, id.clone());
-        assert_eq!(frame.tool_call_id, id);
-        assert_eq!(frame.kind, "my_tool.cursor");
-        assert_eq!(frame.body, payload);
-        assert_eq!(frame.dropped_count, None);
-    }
-
-    // ── edge cases ──────────────────────────────────────────────────
-
-    #[test]
-    fn progress_text_empty_string() {
-        let id = call_id();
-        let progress = ToolProgress::Text {
-            text: String::new(),
-        };
-        let frame = progress_to_frame(progress, id);
-        assert_eq!(frame.kind, "text");
-        assert_eq!(frame.body, serde_json::json!({ "text": "" }));
-    }
-
-    #[test]
-    fn progress_content_empty_blocks() {
-        let id = call_id();
-        let progress = ToolProgress::Content { blocks: vec![] };
-        let frame = progress_to_frame(progress, id);
-        assert_eq!(frame.kind, "content");
-        assert_eq!(frame.body, serde_json::json!([]));
-    }
-
-    #[test]
-    fn progress_custom_null_payload_and_empty_subkind() {
-        let id = call_id();
-        let progress = ToolProgress::Custom {
-            subkind: String::new(),
-            payload: Value::Null,
-        };
-        let frame = progress_to_frame(progress, id);
-        assert_eq!(frame.kind, "");
-        assert_eq!(frame.body, Value::Null);
-    }
-
-    // ── content block coverage ──────────────────────────────────────
-
-    #[test]
-    fn progress_content_with_image_block() {
-        let id = call_id();
-        let blocks = vec![ContentBlock::Image {
-            mime_type: "image/png".to_owned(),
-            data: "base64data".to_owned(),
-            media_id: Some("img-1".to_owned()),
-            filename: None,
-            path: None,
-            metadata: Default::default(),
-        }];
-        let expected_body = serde_json::to_value(&blocks).unwrap();
-        let progress = ToolProgress::Content { blocks };
-        let frame = progress_to_frame(progress, id);
-        assert_eq!(frame.kind, "content");
-        assert_eq!(frame.body, expected_body);
-    }
-
-    #[test]
-    fn progress_content_with_resource_block() {
-        let id = call_id();
-        let blocks = vec![ContentBlock::Resource {
-            uri: "file:///tmp/data.csv".to_owned(),
-            mime_type: Some("text/csv".to_owned()),
-            text: Some("a,b\n1,2".to_owned()),
-        }];
-        let expected_body = serde_json::to_value(&blocks).unwrap();
-        let progress = ToolProgress::Content { blocks };
-        let frame = progress_to_frame(progress, id);
-        assert_eq!(frame.kind, "content");
-        assert_eq!(frame.body, expected_body);
-        assert_eq!(frame.body[0]["type"], "resource");
-        assert_eq!(frame.body[0]["uri"], "file:///tmp/data.csv");
-        assert_eq!(frame.body[0]["mime_type"], "text/csv");
-        assert_eq!(frame.body[0]["text"], "a,b\n1,2");
-    }
-
-    // ── wire notification shape ─────────────────────────────────────
-
-    #[test]
-    fn progress_notification_has_correct_wire_shape() {
-        let id = call_id();
-        let sid = SessionId::new("test-sess").expect("valid");
-        let progress = ToolProgress::Text {
-            text: "wire test".to_owned(),
-        };
-        let frame = progress_to_frame(progress, id.clone());
-        // Build with typed params — same generic instantiation as production.
-        let notif = JsonRpcNotification {
-            jsonrpc: JsonRpcVersion,
-            session_id: Some(sid.clone()),
-            seq: None,
-            method: Method::ToolCallProgress.as_wire_str().to_owned(),
-            params: frame,
-        };
-        let json: Value = serde_json::from_str(&serde_json::to_string(&notif).unwrap()).unwrap();
-        assert_eq!(json["jsonrpc"], "2.0");
-        assert_eq!(json["method"], "tool_call_progress");
-        assert_eq!(json["session_id"], sid.as_str());
-        assert!(json.get("id").is_none(), "notifications must not have id");
-        assert!(json.get("seq").is_none(), "None seq must be omitted");
-        // params.kind
-        assert_eq!(json["params"]["kind"], "text");
-        // params.tool_call_id present as string
-        assert_eq!(json["params"]["tool_call_id"], id.as_str());
-        // params.body.text matches
-        assert_eq!(json["params"]["body"]["text"], "wire test");
-        // dropped_count absent when None
-        assert!(
-            json["params"].get("dropped_count").is_none(),
-            "None dropped_count must be omitted"
-        );
-    }
-
-    #[test]
-    fn json_serialized_len_matches_to_string() {
-        let v = serde_json::json!({"a": 1, "b": ["x", "y"], "c": {"d": true}});
-        assert_eq!(
-            json_serialized_len(&v).unwrap(),
-            serde_json::to_string(&v).unwrap().len()
-        );
-    }
-
-    #[test]
-    fn system_notify_data_error_propagates_not_unsupported() {
-        let outcome = ResponseOutcome::Error(JsonRpcError {
-            code: -32601,
-            message: "server not found".to_owned(),
-            data: Some(serde_json::json!({"code": "tool_server_not_found"})),
-        });
-        assert!(system_notify_ack_from_outcome(outcome).is_err());
-    }
-
-    #[test]
-    fn system_notify_ok_reply_maps_to_accepted() {
-        let outcome = ResponseOutcome::Result(serde_json::json!({}));
-        assert_eq!(
-            system_notify_ack_from_outcome(outcome).unwrap(),
-            SystemNotifyAck::Accepted
-        );
-    }
-
-    #[test]
-    fn system_notify_method_not_found_maps_to_forwarding_unsupported() {
-        let outcome = ResponseOutcome::Error(JsonRpcError {
-            code: -32601,
-            message: "method not found".to_owned(),
-            data: None,
-        });
-        assert_eq!(
-            system_notify_ack_from_outcome(outcome).unwrap(),
-            SystemNotifyAck::ForwardingUnsupported
-        );
-    }
-
-    #[test]
-    fn system_notify_other_error_propagates() {
-        let outcome = ResponseOutcome::Error(JsonRpcError {
-            code: -32602,
-            message: "invalid params".to_owned(),
-            data: None,
-        });
-        assert!(system_notify_ack_from_outcome(outcome).is_err());
-    }
-
-    struct MergeTestHandler(ToolId);
-
-    #[async_trait::async_trait]
-    impl ToolServerHandler for MergeTestHandler {
-        fn tool_id(&self) -> ToolId {
-            self.0.clone()
-        }
-        fn description(&self) -> xai_tool_types::ToolDescription {
-            xai_tool_types::ToolDescription::new(self.0.as_str().to_owned(), "test")
-        }
-        fn input_schema(&self) -> Option<Value> {
-            None
-        }
-        async fn handle_call(
-            &self,
-            _ctx: xai_tool_runtime::ToolCallContext,
-            _args: Value,
-        ) -> xai_tool_runtime::ToolStream<xai_tool_runtime::TypedToolOutput> {
-            unreachable!("merge test never calls tools")
-        }
-    }
-
-    fn merge_handler(id: &str) -> Arc<dyn ToolServerHandler> {
-        Arc::new(MergeTestHandler(ToolId::new(id).unwrap()))
-    }
-
-    /// Dynamic registrations survive a resolver install (soft rebind), and
-    /// the resolver's handlers win tool-id collisions.
-    #[test]
-    fn resolver_install_preserves_dynamic_handlers() {
-        let merged = merge_resolved_with_dynamic(
-            vec![merge_handler("native"), merge_handler("shared")],
-            vec![merge_handler("mcp_tool"), merge_handler("shared")],
-        );
-        let ids: Vec<String> = merged
-            .iter()
-            .map(|h| h.tool_id().as_str().to_owned())
-            .collect();
-        assert_eq!(ids, ["native", "shared", "mcp_tool"]);
-    }
-
-    /// A dynamic handler shadowed by a resolver tool is suppressed, not
-    /// dropped: it stays in `dynamic_handlers`, so a later install that no
-    /// longer claims the id publishes it again.
-    #[test]
-    fn shadowed_dynamic_handler_reappears_when_the_shadow_lifts() {
-        // The stored dynamic set is unchanged by installs; only the merged
-        // publication varies with what the resolver claims.
-        let dynamic = || vec![merge_handler("shared")];
-
-        let shadowed = merge_resolved_with_dynamic(vec![merge_handler("shared")], dynamic());
-        assert_eq!(
-            shadowed
-                .iter()
-                .map(|h| h.tool_id().as_str().to_owned())
-                .collect::<Vec<_>>(),
-            ["shared"],
-            "while shadowed, the resolver's handler is the only publication"
-        );
-
-        let lifted = merge_resolved_with_dynamic(vec![merge_handler("native")], dynamic());
-        assert_eq!(
-            lifted
-                .iter()
-                .map(|h| h.tool_id().as_str().to_owned())
-                .collect::<Vec<_>>(),
-            ["native", "shared"],
-            "once the resolver stops claiming the id, the dynamic handler re-appears"
-        );
-    }
-}

@@ -245,35 +245,6 @@ impl From<url::ParseError> for ClientError {
     }
 }
 
-impl From<tokio_tungstenite::tungstenite::Error> for ClientError {
-    fn from(err: tokio_tungstenite::tungstenite::Error) -> Self {
-        Self::NetworkError(err.to_string())
-    }
-}
-
-impl ClientError {
-    /// Classify a failed WebSocket upgrade. A `401`/`403` on the HTTP
-    /// upgrade is a non-retryable auth rejection
-    /// ([`Self::HandshakeAuthFailed`]); every other failure stays a
-    /// transport [`Self::NetworkError`] via the blanket `From` impl. The
-    /// distinction must be made here, before `From` collapses the typed
-    /// `Http` response (status and body) into an opaque string.
-    pub(crate) fn from_handshake_error(err: tokio_tungstenite::tungstenite::Error) -> Self {
-        if let tokio_tungstenite::tungstenite::Error::Http(resp) = &err {
-            let status = resp.status().as_u16();
-            if status == 401 || status == 403 {
-                let refusal = resp
-                    .body()
-                    .as_deref()
-                    .and_then(|body| serde_json::from_slice::<RefusalBody>(body).ok())
-                    .map(|body| body.code);
-                return Self::HandshakeAuthFailed { status, refusal };
-            }
-        }
-        Self::from(err)
-    }
-}
-
 impl From<tokio::sync::oneshot::error::RecvError> for ClientError {
     fn from(_: tokio::sync::oneshot::error::RecvError) -> Self {
         Self::NetworkError("response waiter dropped (connection closed)".to_owned())

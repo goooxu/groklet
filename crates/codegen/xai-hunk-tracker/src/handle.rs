@@ -20,6 +20,7 @@ pub struct HunkTrackerHandle {
 
 impl HunkTrackerHandle {
     /// Create a new handle with the given command sender.
+    #[allow(dead_code)]
     pub(crate) fn new(cmd_tx: mpsc::UnboundedSender<HunkTrackerCommand>) -> Self {
         Self { cmd_tx }
     }

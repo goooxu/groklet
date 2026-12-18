@@ -1,6 +1,7 @@
 //! This crate fetches, caches, and refreshes the Grok config delivered from the cloud.
 //! Parsing and composition stay in `xai-grok-config`.
 
+#![allow(dead_code)]
 #![deny(clippy::indexing_slicing)]
 
 mod cached_config;

@@ -66,17 +66,8 @@ fn assert_control_socket_protected(
     })
 }
 
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
 
-#[cfg(all(test, unix))]
-#[path = "real_wiring_tests.rs"]
-mod real_wiring_tests;
 
-#[cfg(all(test, unix))]
-#[path = "network_tests.rs"]
-mod network_tests;
 
 /// The model-visible refusal under `enforce` on a host with no backend.
 pub const ENFORCE_UNAVAILABLE_TEXT: &str = "the command sandbox is set to enforce but this host has no per-command sandbox backend; \

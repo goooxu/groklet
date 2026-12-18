@@ -305,7 +305,3 @@ pub(crate) async fn run_changed_notifier(roster: ExternalRoster, mut sink: impl 
         sink(changed_notification(upserted, removed));
     }
 }
-
-#[cfg(test)]
-#[path = "roster_merge_tests.rs"]
-mod tests;

@@ -395,9 +395,7 @@ async fn build_report(cwd: &Path) -> InspectReport {
     let config_parse_error = parsed_config.as_ref().err().cloned();
     let parsed_config = parsed_config.ok();
 
-    let git_root = git2::Repository::discover(cwd)
-        .ok()
-        .and_then(|r| r.workdir().map(|p| p.to_path_buf()));
+    let git_root: Option<PathBuf> = None;
 
     // Route through the live folder-trust gate rather than a raw store read; no session resolve has run for a one-shot `inspect`
     // `remote = None`: env/user/managed opt-out is honored, but a remote kill-switch is not consulted on this report-only path
@@ -584,10 +582,7 @@ async fn list_instructions(
             ]
         })
         .unwrap_or_default();
-    let workspace_root = git2::Repository::discover(cwd)
-        .ok()
-        .and_then(|repo| repo.workdir().map(Path::to_path_buf))
-        .unwrap_or_else(|| cwd.to_path_buf());
+    let workspace_root = cwd.to_path_buf();
 
     // Phase 2 cutoff: when imported, stop classifying `.claude/rules/` paths as rules
     // Equivalent dirs come in via `[paths] extra_rule_dirs`
@@ -1688,82 +1683,6 @@ fn print_human(r: &InspectReport, out: &mut impl Write) -> std::io::Result<()> {
         &r.agents,
         |a| a.name.clone(),
         |a| a.source.display_label(),
-    )?;
-
-    print_columns(
-        out,
-        "Plugins",
-        &r.plugins,
-        |p| {
-            let status = if p.enabled { "enabled" } else { "disabled" };
-            format!("{} ({}, {})", p.name, p.scope, status)
-        },
-        |p| {
-            let mut parts = Vec::new();
-            if p.provides.skills > 0 {
-                parts.push(format!("{} skills", p.provides.skills));
-            }
-            if p.provides.agents > 0 {
-                parts.push(format!("{} agents", p.provides.agents));
-            }
-            if p.provides.hooks {
-                parts.push("hooks".into());
-            }
-            if p.provides.mcp_servers > 0 {
-                parts.push(format!("{} MCPs", p.provides.mcp_servers));
-            }
-            if parts.is_empty() {
-                "-".into()
-            } else {
-                parts.join(", ")
-            }
-        },
-    )?;
-
-    print_section(out, "Marketplaces", &r.marketplaces, |m| {
-        format!(
-            "{} ({}, {} enabled plugins)",
-            m.name, m.path, m.enabled_plugins
-        )
-    })?;
-
-    if r.mcp_servers.is_empty() {
-        writeln!(out)?;
-        writeln!(out, "  MCP Servers (0)")?;
-        writeln!(out, "  {TREE} (none) \u{2014} see `grok mcp add --help`")?;
-    } else {
-        print_columns(
-            out,
-            "MCP Servers",
-            &r.mcp_servers,
-            |m| {
-                if let Some(ref reason) = m.disabled_reason {
-                    format!("{} ({}) [BLOCKED: {}]", m.name, m.transport, reason)
-                } else {
-                    format!("{} ({})", m.name, m.transport)
-                }
-            },
-            |m| {
-                let status = disabled_compat_tags(m.disabled, m.compatibility_status);
-                format!(
-                    "{}{}{}",
-                    m.source.display_label(),
-                    vendor_tag(&m.vendor),
-                    status,
-                )
-            },
-        )?;
-    }
-
-    print_columns(
-        out,
-        "LSP Servers",
-        &r.lsp_servers,
-        |l| format!("{} ({} {})", l.name, l.command, l.args.join(" ")),
-        |l| {
-            let untrusted = if l.untrusted { " [untrusted]" } else { "" };
-            format!("{}{}", l.source.display_label(), untrusted)
-        },
     )?;
 
     print_columns(

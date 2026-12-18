@@ -1288,8 +1288,7 @@ pub(crate) async fn run(
     } else {
         vec![]
     };
-    app.has_external_auth_provider =
-        crate::slash::commands::usage::detect_external_auth_provider(&app.auth_methods);
+    app.has_external_auth_provider = false;
     if let Some(meta) = connection.auth_meta.as_ref() {
         match serde_json::from_value::<xai_grok_login::AuthMeta>(meta.clone()) {
             Ok(auth_meta) => {
@@ -1603,7 +1602,6 @@ pub(crate) async fn run(
         })),
     );
     let config_session_bools = load_initial_config_session_bools();
-    app.show_tips = config_session_bools.show_tips;
     app.auto_update = config_session_bools.auto_update;
     app.ask_user_question_timeout_enabled = config_session_bools.ask_user_question_timeout_enabled;
     crate::appearance::cache::prime(&app.current_ui);
@@ -2433,7 +2431,7 @@ pub(crate) async fn run(
                 // Opportunistic clipboard-image poll (throttled, changeCount-first)
                 // Never scheduled by a timer: an idle app polls zero times
                 // Run before schedule_tick so a freshly shown tip's TTL arms the animation ticks that later clear it
-                let tip_shown = app.poll_clipboard_focus_tip();
+                let tip_shown = false;
                 schedule_tick(&mut animation_tick_at, &app, tick_interval);
                 if result.needs_draw || tip_shown {
                     if result.force_repaint {
@@ -2979,7 +2977,6 @@ pub(crate) fn load_initial_ui_config() -> xai_grok_shell::agent::config::UiConfi
 /// `None` means no TOML override; the modal falls back to the per-setting default.
 #[derive(Default)]
 struct InitialConfigSessionBools {
-    show_tips: Option<bool>,
     auto_update: Option<bool>,
     ask_user_question_timeout_enabled: Option<bool>,
 }
@@ -2989,7 +2986,6 @@ fn load_initial_config_session_bools() -> InitialConfigSessionBools {
     };
     let cli_bool = |key: &str| -> Option<bool> { root.get("cli")?.get(key)?.as_bool() };
     InitialConfigSessionBools {
-        show_tips: cli_bool("show_tips"),
         auto_update: cli_bool("auto_update"),
         ask_user_question_timeout_enabled: root
             .get("toolset")

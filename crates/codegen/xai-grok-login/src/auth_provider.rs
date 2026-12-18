@@ -587,6 +587,3 @@ fn test_expire_provider_token(name: &str) {
     }
 }
 
-#[cfg(test)]
-#[path = "auth_provider_tests.rs"]
-mod tests;

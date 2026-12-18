@@ -118,14 +118,6 @@ pub fn view(snapshot: DiagnosticSnapshot<'_>) -> DiagnosticReport {
         .collect::<Vec<_>>();
     findings.extend(clipboard_findings(&facts, ctx, clipboard_recovery));
     findings.extend(newline_finding(&facts));
-    findings.extend(
-        super::ssh_wrap_hint(
-            ctx.is_ssh,
-            snapshot.clipboard.osc52_sink_active,
-            ctx.is_official_vscode_remote,
-        )
-        .and_then(recommendation),
-    );
 
     DiagnosticReport {
         facts,
@@ -390,35 +382,27 @@ fn clipboard_findings(
             FindingDisposition::Issue,
             "Grok can't verify this clipboard route across the remote boundary",
             "When you copy, Grok sends OSC 52 but can't confirm that the outer terminal accepted \
-             it. Each copy is also saved to a backup file; the copy message shows the path. If \
-             paste fails, run `grok wrap ssh <host>` on your local computer or use `/minimal`. \
-             For repeated SSH sessions, run `grok doctor fix ssh-wrap` on your local computer.",
+             it. Each copy is also saved to a backup file; the copy message shows the path.",
         )),
         ClipboardRecovery::UnverifiedContainer => findings.push(manual_finding(
             crate::diagnostics::CLIPBOARD_DELIVERY_UNVERIFIED_ID,
             FindingDisposition::Issue,
             "Grok can't verify this clipboard route across the container boundary",
             "When you copy, Grok sends OSC 52 but can't confirm that the outer terminal accepted \
-             it. Each copy is also saved to a backup file; the copy message shows the path. If \
-             paste fails, start the container command with local `grok wrap <command>`, or use \
-             `/minimal`.",
+             it. Each copy is also saved to a backup file; the copy message shows the path.",
         )),
         ClipboardRecovery::UnverifiedOther => findings.push(manual_finding(
             crate::diagnostics::CLIPBOARD_DELIVERY_UNVERIFIED_ID,
             FindingDisposition::Issue,
             "Grok can't verify this clipboard route",
-            "Each copy is also saved to a backup file; the copy message shows the path. For a \
-             remote or container command, use local `grok wrap <command>`. You can also use \
-             `/minimal` to select text in the terminal.",
+            "Each copy is also saved to a backup file; the copy message shows the path.",
         )),
         ClipboardRecovery::UnavailableSsh => findings.push(manual_finding(
             crate::diagnostics::CLIPBOARD_DELIVERY_UNAVAILABLE_ID,
             FindingDisposition::Issue,
             "This clipboard route can't reach the target clipboard",
-            "When you copy, Grok saves the text to the backup file shown in the copy message. To \
-             copy directly, run `grok wrap ssh <host>` on your local computer. For repeated SSH \
-             sessions, run `grok doctor fix ssh-wrap` there. You can also use `/copy <file>` or \
-             `/minimal`.",
+            "When you copy, Grok saves the text to the backup file shown in the copy message. You \
+             can also use `/copy <file>` or select text directly in your terminal.",
         )),
         ClipboardRecovery::UnavailableContainer => findings.push(manual_finding(
             crate::diagnostics::CLIPBOARD_DELIVERY_UNAVAILABLE_ID,

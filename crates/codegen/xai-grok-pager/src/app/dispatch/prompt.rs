@@ -422,210 +422,7 @@ pub(super) fn dispatch_open_history_search(app: &mut AppView) -> Vec<Effect> {
 }
 
 /// Show the "ctrl+z to undo" hint after the user wiped a substantial draft.
-/// Gated by the per-tip `contextual_hints.undo` gate (default ON).
-/// The ephemeral-tip seen gate caps it at `UNDO_TIP_SEEN_CAP` shows per session (in-memory `app.tip_seen_counts`); nothing is persisted to disk.
-pub(super) fn dispatch_show_undo_tip(app: &mut AppView) -> Vec<Effect> {
-    if !app.contextual_hints.undo {
-        return vec![];
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return vec![];
-    };
-    // Shows and increments the per-session count in place (no disk write).
-    // Emit the impression only when the tip actually took the slot (mirrors the `tip.shown` gate), so gated no-ops and TTL refreshes don't count
-    if agent.show_ephemeral_tip(
-        crate::tips::clear_detector::undo_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::Undo,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-    vec![]
-}
-
-/// Show the one-shot "Tight on space? Try /compact-mode" hint after the first stable agent-view draw landed in the small-screen band.
-/// The trigger gates on the band and user compact OFF; see `AppView::maybe_trigger_small_screen_tip`.
-/// Called directly from the draw-path trigger, not routed as an `Action`, so it returns `()` and "no effects from draw" holds structurally.
-pub(in crate::app) fn show_small_screen_tip(app: &mut AppView) {
-    if !app.contextual_hints.small_screen {
-        return;
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return;
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return;
-    };
-    // Impression only when the tip actually takes the slot (mirrors undo/plan).
-    if agent.show_ephemeral_tip(
-        crate::tips::small_screen::small_screen_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::SmallScreen,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-}
-
-/// Show the existing one-shot SSH discovery tip, redirected to `/doctor`.
-pub(in crate::app) fn show_ssh_wrap_tip(app: &mut AppView) {
-    if !app.contextual_hints.ssh_wrap {
-        return;
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return;
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return;
-    };
-    if agent.show_ephemeral_tip(
-        crate::tips::ssh_wrap::ssh_wrap_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::SshWrap,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-}
-
-pub(super) fn dispatch_show_plan_nudge(app: &mut AppView) -> Vec<Effect> {
-    if !app.contextual_hints.plan_mode {
-        return vec![];
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return vec![];
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return vec![];
-    };
-    // Shows and increments the per-session count in place (no disk write).
-    // Impression counts only on a real show (see `dispatch_show_undo_tip`).
-    if agent.show_ephemeral_tip(
-        crate::tips::plan_nudge::plan_nudge_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::PlanMode,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-    vec![]
-}
-
-/// After a fold/nav double-click on scrollback, tip that Word select lives in `/settings`. Gated by `contextual_hints.word_select` (default ON).
-/// `/settings`. Gated by `contextual_hints.word_select` (default ON).
-pub(super) fn dispatch_show_word_select_tip(app: &mut AppView) -> Vec<Effect> {
-    if !app.contextual_hints.word_select {
-        return vec![];
-    }
-    // Already on word_select: the tip would be wrong or redundant
-    if crate::appearance::cache::load_keep_text_selection().selects_word() {
-        return vec![];
-    }
-    let Some(agent) = visible_agent_mut(&mut app.agents, app.active_view) else {
-        return vec![];
-    };
-    if agent.show_ephemeral_tip(
-        crate::tips::word_select::word_select_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::WordSelect,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-    // Snapshot the prompt as of this double-click (also on a same-key TTL refresh: a new double-click is a new moment)
-    // Any later divergence (typed, pasted, dropped) refuses the chord and retires the tip
-    // A no-show gated by the seen cap leaves the slot to another tip and skips this
-    if agent.ephemeral_tip.current_key() == Some(crate::tips::word_select::WORD_SELECT_TIP_KEY) {
-        agent.word_select_tip_prompt_snapshot = Some(agent.prompt.text().to_string());
-    }
-    vec![]
-}
-
-/// Gate + telemetry + show for one view. Tick path is the only caller.
-pub(in crate::app) fn present_export_copy_tip(
-    agent: &mut AgentView,
-    seen_counts: &mut std::collections::HashMap<&'static str, u32>,
-    gate: bool,
-) -> bool {
-    if !gate {
-        return false;
-    }
-    // Already on screen: that timer owns the slot (do not refresh TTL or re-count).
-    if agent.ephemeral_tip.current_key() == Some(crate::tips::export_copy::EXPORT_COPY_TIP_KEY) {
-        return false;
-    }
-    let shown = agent.show_ephemeral_tip(crate::tips::export_copy::export_copy_tip(), seen_counts);
-    if shown {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::ExportCopy,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-    shown
-}
-
-/// Accept the word-select tip via its advertised chord.
-/// Retires the tip so one impression maps to at most one acceptance.
-/// No-op unless the tip is on screen: the chord is tip-scoped and must not become a global setting toggle.
-pub(super) fn dispatch_accept_word_select_tip(app: &mut AppView) -> Vec<Effect> {
-    let Some(agent) = get_active_agent_mut(app) else {
-        return vec![];
-    };
-    if agent.ephemeral_tip.current_key() != Some(crate::tips::word_select::WORD_SELECT_TIP_KEY) {
-        return vec![];
-    }
-    agent
-        .ephemeral_tip
-        .clear(crate::tips::word_select::WORD_SELECT_TIP_KEY);
-    agent.word_select_tip_prompt_snapshot = None;
-    log_event(xai_grok_telemetry::events::ContextualTip {
-        tip: xai_grok_telemetry::events::ContextualTipKind::WordSelect,
-        action: xai_grok_telemetry::events::ContextualTipAction::Accepted,
-    });
-    super::settings::setters::set_keep_text_selection(
-        app,
-        crate::appearance::TextSelection::WordSelect,
-    )
-}
-
-/// Transient `Queued · Enter to send now` after a mid-turn queue. Skipped when the dock is active, since its Queued section surfaces the same queue; still fires when the dock is off.
-/// the dock is active, since its Queued section surfaces the same queue; still
-/// fires when the dock is off.
-fn maybe_show_send_now_tip(app: &mut AppView) {
-    if !app.contextual_hints.send_now {
-        return;
-    }
-    let ActiveView::Agent(id) = app.active_view else {
-        return;
-    };
-    let Some(agent) = app.agents.get_mut(&id) else {
-        return;
-    };
-    // `dock_on` (dock enabled with room to paint), not `dock_shown`: the queue
-    // we just added flips `dock_shown` true only on the next render, but the
-    // dock will surface it, so the tip is redundant now.
-    if agent.dock_on {
-        return;
-    }
-    if agent.show_ephemeral_tip(
-        crate::tips::send_now::send_now_tip(),
-        &mut app.tip_seen_counts,
-    ) {
-        log_event(xai_grok_telemetry::events::ContextualTip {
-            tip: xai_grok_telemetry::events::ContextualTipKind::SendNow,
-            action: xai_grok_telemetry::events::ContextualTipAction::Shown,
-        });
-    }
-}
+fn maybe_show_send_now_tip(_app: &mut AppView) {}
 
 /// Body of [`dispatch_send_prompt`], parameterized over whether to consume the prompt textarea after the command is processed.
 /// `consume_input = true` (Enter from the prompt) wipes the textarea, drains pending images into the queue, and inserts the text into up-arrow history.
@@ -725,7 +522,6 @@ pub(super) fn dispatch_send_prompt_submission(
     // Capture app-level fields before the mut-borrow on `agent`.
     let coding_data_sharing_opt_out_from_app = app.coding_data_retention_opt_out;
     let coding_data_sharing_lock_from_app = app.coding_data_sharing_lock();
-    let show_tips_from_app = app.show_tips;
     let auto_update_from_app = app.auto_update;
     let respect_manual_folds_from_app = app.appearance.scrollback.scroll.respect_manual_folds;
     let auto_mode_gate_from_app = app.auto_mode_gate;
@@ -755,7 +551,6 @@ pub(super) fn dispatch_send_prompt_submission(
     }
 
     // Submitting the prompt retires any edit-contextual ephemeral tip (ambient tips live out their TTL across the submit)
-    agent.ephemeral_tip.clear_on_submit();
 
     let slash_input = submission.as_ref().map_or_else(
         || agent.prompt.submitted_text_without_image_chips(&text),
@@ -864,7 +659,6 @@ pub(super) fn dispatch_send_prompt_submission(
                     coding_data_sharing_lock: coding_data_sharing_lock_from_app,
                     // Prefer optimistic pending over confirmed active.
                     plan_mode_active: agent.plan_mode_pending.unwrap_or(agent.plan_mode_active),
-                    show_tips: show_tips_from_app,
                     auto_update: auto_update_from_app,
                     vim_mode: crate::appearance::cache::load_vim_mode(),
                     scroll_speed: crate::appearance::cache::load_scroll_speed(),
@@ -1347,7 +1141,6 @@ pub(super) fn dispatch_send_bash_command(app: &mut AppView, command: String) -> 
         return vec![];
     };
     // Submitting a bash command retires any edit-contextual ephemeral tip.
-    agent.ephemeral_tip.clear_on_submit();
     agent.release_hook_block_hold();
 
     agent.record_prompt_in_history(&crate::app::agent_view::prompt_history_text(

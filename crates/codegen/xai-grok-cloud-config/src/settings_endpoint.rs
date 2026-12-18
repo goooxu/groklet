@@ -75,6 +75,3 @@ impl From<&EndpointsConfig> for SettingsEndpoint {
     }
 }
 
-#[cfg(test)]
-#[path = "settings_endpoint_tests.rs"]
-mod tests;

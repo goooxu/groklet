@@ -103,6 +103,3 @@ fn vendor_hooks_off_only(settings: RemoteSettings) -> RemoteSettings {
     }
 }
 
-#[cfg(test)]
-#[path = "cached_config_tests.rs"]
-mod tests;

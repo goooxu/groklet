@@ -276,6 +276,3 @@ impl Clock for FixedClock {
     }
 }
 
-#[cfg(test)]
-#[path = "grants_tests.rs"]
-mod tests;

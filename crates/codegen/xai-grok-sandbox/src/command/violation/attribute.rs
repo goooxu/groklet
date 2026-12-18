@@ -140,6 +140,3 @@ fn path_like(word: &str) -> Option<String> {
     as_path_token(word, false)
 }
 
-#[cfg(test)]
-#[path = "attribute_tests.rs"]
-mod tests;

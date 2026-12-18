@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use base64::Engine;
 use rand::TryRngCore;
 use rand::rngs::OsRng;
-use subtle::ConstantTimeEq;
 use xai_grok_sandbox::command::CommandTag;
 
 use crate::error::ProxyError;
@@ -42,7 +41,7 @@ impl ProxyToken {
     }
 
     fn matches(&self, presented: &str) -> bool {
-        presented.as_bytes().ct_eq(self.0.as_bytes()).unwrap_u8() == 1
+        presented.as_bytes() == self.0.as_bytes()
     }
 }
 

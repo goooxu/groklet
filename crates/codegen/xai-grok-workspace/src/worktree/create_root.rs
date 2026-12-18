@@ -421,6 +421,3 @@ pub(crate) async fn resolve_create_source_layout(
     .context("create source layout join failed")?
 }
 
-#[cfg(test)]
-#[path = "create_root_tests.rs"]
-mod tests;

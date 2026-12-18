@@ -18,13 +18,10 @@ default-bazel = ["test-support"]
 anyhow = { workspace = true }
 arc-swap = { workspace = true }
 async-trait = { workspace = true }
-axum = { workspace = true }
 backon = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 fs2 = { workspace = true }
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
-obfstr = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true, features = ["stream", "blocking"] }
@@ -45,12 +42,10 @@ tokio = { workspace = true, features = [
 ] }
 tokio-util = { workspace = true }
 toml = { workspace = true }
-tower-http = { workspace = true, features = ["cors"] }
 tracing = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7"] }
-webbrowser = { workspace = true }
 xai-file-utils = { path = "../xai-file-utils" }
 xai-grok-auth = { workspace = true, features = ["middleware"] }
 xai-grok-config = { workspace = true }
@@ -66,9 +61,6 @@ xai-grok-version = { workspace = true }
 xai-system-power = { workspace = true }
 
 # gRPC stack for the gated login path; compiled out unless the feature is on.
-tonic = { workspace = true, optional = true }
-tonic-prost = { workspace = true, optional = true }
-prost = { workspace = true, optional = true }
 # Loom model-checking harness; test-only, gated by the `loom` feature.
 loom = { workspace = true, optional = true }
 
@@ -79,10 +71,8 @@ libc = { workspace = true }
 tempfile = { workspace = true }
 serial_test = { workspace = true }
 filetime = { workspace = true }
-rsa = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "json", "time"] }
 tokio = { workspace = true, features = ["test-util"] }
-xai-grok-test-support = { workspace = true }
 xai-grok-extra-ca = { workspace = true }
 wiremock = { workspace = true }
 pretty_assertions = { workspace = true }

@@ -102,22 +102,10 @@ pub struct AgentBuilder {
 }
 fn ensure_plan_mode_tools(tool_config: &mut xai_grok_tools::registry::types::ToolServerConfig) {
     use xai_grok_tools::implementations::grok_build;
-    let existing: std::collections::HashSet<&str> =
-        tool_config.tools.iter().map(|tc| tc.id.as_str()).collect();
-    let missing_enter = !existing.contains("GrokBuild:enter_plan_mode");
-    let missing_exit = !existing.contains("GrokBuild:exit_plan_mode");
-    let missing_ask = !existing.contains("GrokBuild:ask_user_question");
-    drop(existing);
-    if missing_enter {
-        tool_config
-            .tools
-            .push((&grok_build::EnterPlanModeTool).into());
-    }
-    if missing_exit {
-        tool_config
-            .tools
-            .push((&grok_build::ExitPlanModeTool).into());
-    }
+    let missing_ask = !tool_config
+        .tools
+        .iter()
+        .any(|tc| tc.id == "GrokBuild:ask_user_question");
     if missing_ask {
         tool_config
             .tools
@@ -769,58 +757,8 @@ impl AgentBuilder {
                     | BuiltinAgentName::GrokBuildAskUser
             )
         );
-        if self.prompt_audience == PromptAudience::Primary
-            && is_parent_grok_build
-            && !tool_config
-                .tools
-                .iter()
-                .any(|tool| tool.kind == Some(ToolKind::Feedback))
-        {
-            tool_config
-                .tools
-                .push((&xai_grok_tools::implementations::grok_build::SendFeedbackTool).into());
-        }
+        let _ = is_parent_grok_build;
         if definition.inject_default_tools {
-            if self.memory_backend.is_some() {
-                use xai_grok_tools::implementations::memory;
-                tool_config
-                    .tools
-                    .push((&memory::search_tool::MemorySearchImpl).into());
-                tool_config
-                    .tools
-                    .push((&memory::get_tool::MemoryGetImpl).into());
-            }
-            if self.web_search_config.is_enabled() {
-                use xai_grok_tools::implementations::grok_build;
-                tool_config.tools.push((&grok_build::WebSearchTool).into());
-            }
-            if self.web_fetch_config.is_enabled() {
-                use xai_grok_tools::implementations::grok_build;
-                tool_config.tools.push((&grok_build::WebFetchTool).into());
-            }
-            if self.lsp.is_some() {
-                tool_config
-                    .tools
-                    .push((&xai_grok_tools::implementations::grok_build::LspTool).into());
-            }
-            if self.image_gen_config.image_gen_enabled() {
-                tool_config
-                    .tools
-                    .push((&xai_grok_tools::implementations::grok_build::ImageGenTool).into());
-            }
-            if self.image_gen_config.image_edit_enabled() {
-                tool_config
-                    .tools
-                    .push((&xai_grok_tools::implementations::grok_build::ImageEditTool).into());
-            }
-            if self.video_gen_config.is_enabled() {
-                tool_config
-                    .tools
-                    .push((&xai_grok_tools::implementations::grok_build::ImageToVideoTool).into());
-                tool_config.tools.push(
-                    (&xai_grok_tools::implementations::grok_build::ReferenceToVideoTool).into(),
-                );
-            }
             let has_write_tool = tool_config
                 .tools
                 .iter()
@@ -1222,9 +1160,7 @@ impl AgentBuilder {
                 .collect();
             let (gitignore_timer, gitignore_span) = build_await_step!("gitignore_compile");
             let gitignore_span = gitignore_span.entered();
-            let git_root = git2::Repository::discover(&self.working_directory)
-                .ok()
-                .and_then(|repo| repo.workdir().map(|p| p.to_path_buf()));
+            let git_root: Option<PathBuf> = None;
             let gitignore = crate::prompt::ignore::build_gitignore(git_root.as_deref());
             drop(gitignore_span);
             drop(gitignore_timer);

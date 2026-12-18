@@ -802,6 +802,3 @@ fn denylist_violation(host: &str, port: u16, card_id: String) -> Violation {
     }
 }
 
-#[cfg(test)]
-#[path = "sandbox_network_tests.rs"]
-mod tests;

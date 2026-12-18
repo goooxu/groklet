@@ -204,17 +204,13 @@ pub enum Action {
     SendBashCommand(String),
     /// The user wiped a substantial prompt draft: show the seen-gated "ctrl+z to undo" ephemeral tip on the active agent.
     /// Gated by the per-tip `contextual_hints.undo` gate.
-    ShowUndoTip,
     /// The user typed a planning keyword into the prompt: show the seen-gated "Planning? Check out plan mode via shift+tab" ephemeral tip.
     /// Gated by the per-tip `contextual_hints.plan_mode` gate.
-    ShowPlanNudge,
     /// The user double-clicked scrollback while Text selection is fold/nav:
     /// show the seen-gated "/settings → Text selection → Word select" tip.
     /// Gated by the per-tip `contextual_hints.word_select` gate.
-    ShowWordSelectTip,
     /// Accept the word-select tip (its advertised chord, pressed while the tip is on screen).
     /// Flip `keep_text_selection` to `word_select`, persist it, and retire the tip.
-    AcceptWordSelectTip,
     /// Try to drain the next queued prompt (after editing completes, etc.).
     DrainQueue,
     /// Remove a server-authoritative (shared) queued prompt by its stable `prompt_id`.
@@ -505,7 +501,6 @@ pub enum Action {
     /// Payload is the registry's canonical string (`default` | `allow_once` | `allow_always` | `reject`).
     SetDefaultSelectedPermission(String),
     /// Set the hunk-tracker mode. Payload is the registry canonical string.
-    SetHunkTrackerMode(String),
     /// Set default screen mode (`fullscreen` | `minimal`); restart-required.
     SetScreenMode(String),
     /// Enable/disable the Ctrl+Space / F8 voice-dictation shortcut. SHELL-owned; persisted to `[ui].voice_keybind_enabled`.
@@ -576,9 +571,6 @@ pub enum Action {
     /// Clear the persisted fork-secondary model, restoring the built-in default.
     /// Active agent keeps its value; next fork uses the default.
     ClearForkSecondaryModel,
-    /// Commit the `show_tips` preference. Persisted to `[cli].show_tips`.
-    /// Restart-required: tips are resolved once at startup.
-    SetShowTips(bool),
     /// Commit the `auto_update` preference. Persisted to `[cli].auto_update`.
     /// Restart-required: auto-update check fires once at startup.
     SetAutoUpdate(bool),
@@ -609,7 +601,6 @@ pub enum Action {
     /// Open the in-TUI How-to Guides doc picker (`/docs`, palette "How-to Guides").
     OpenHowtoGuides,
     /// Open the onboarding tutorial overlay (`/tutorial` or the command palette).
-    OpenTutorial,
     /// Open the reset-settings confirmation dialog for a specific key.
     /// Moves the Settings modal state into `ResetSettingsConfirm` so the underlying modal survives the confirm dialog.
     OpenResetConfirm {

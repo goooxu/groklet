@@ -240,7 +240,8 @@ pub async fn write_file(abs_path: &Path, content: &str, create_dirs: bool) -> Re
 
 pub(crate) fn build_file_entry(bytes: &[u8]) -> FsReadFileData {
     let size = bytes.len() as u64;
-    let inferred = infer::get(bytes).map(|t| t.mime_type().to_string());
+    let inferred = xai_grok_tools::implementations::read_file::metadata::sniff_mime_type(bytes)
+        .map(str::to_string);
     match String::from_utf8(bytes.to_vec()) {
         Ok(text) => FsReadFileData {
             line_count: Some(text.lines().count() as u64),

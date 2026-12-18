@@ -33,6 +33,16 @@ impl Capability {
 impl Distribution {
     /// Every capability, subject to config, requirements and the environment.
     pub const STOCK: Self = Self { withheld: 0 };
+    /// Lightweight API-key-only distribution with telemetry, crash reporting, remote cloud fetch,
+    /// xAI account OAuth login, remote control, and voice dictation withheld.
+    pub const LIGHTWEIGHT: Self = Self::withholding(&[
+        Capability::Telemetry,
+        Capability::ErrorReporting,
+        Capability::RemoteFetch,
+        Capability::AccountLogin,
+        Capability::RemoteControl,
+        Capability::Voice,
+    ]);
     /// A distribution that withholds `capabilities` and allows the rest.
     pub const fn withholding(capabilities: &[Capability]) -> Self {
         let mut withheld = 0;
@@ -45,7 +55,7 @@ impl Distribution {
     }
     /// This build's distribution.
     pub const fn current() -> Self {
-        Self::STOCK
+        Self::LIGHTWEIGHT
     }
     pub const fn allows(self, capability: Capability) -> bool {
         self.withheld & capability.bit() == 0

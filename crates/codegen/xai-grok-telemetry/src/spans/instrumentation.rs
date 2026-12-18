@@ -8,7 +8,6 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 use tracing::Subscriber;
-use tracing_chrome::{ChromeLayerBuilder, FlushGuard, TraceStyle};
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
@@ -34,7 +33,6 @@ pub enum InstrumentationMode {
 static INSTRUMENTATION_MODE: OnceLock<InstrumentationMode> = OnceLock::new();
 static LOG_GUARD: OnceLock<Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>> =
     OnceLock::new();
-static CHROME_GUARD: OnceLock<Mutex<Option<FlushGuard>>> = OnceLock::new();
 
 fn mode() -> InstrumentationMode {
     *INSTRUMENTATION_MODE.get_or_init(|| {
@@ -262,45 +260,7 @@ fn build_chrome_layer<S>() -> Box<dyn Layer<S> + Send + Sync>
 where
     S: Subscriber + for<'span> LookupSpan<'span> + Send + Sync + 'static,
 {
-    let Some(path) = resolve_output_path(InstrumentationMode::Chrome) else {
-        return build_log_layer(InstrumentationMode::Disabled);
-    };
-
-    if let Some(parent) = path.parent()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
-        eprintln!(
-            "Failed to create chrome trace directory {:?}: {}",
-            parent, err
-        );
-        return build_log_layer(InstrumentationMode::Disabled);
-    }
-
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(err) => {
-            eprintln!("Failed to open chrome trace file {:?}: {}", path, err);
-            return build_log_layer(InstrumentationMode::Disabled);
-        }
-    };
-
-    let (layer, guard) = ChromeLayerBuilder::<S>::new()
-        .writer(file)
-        .include_args(true)
-        .trace_style(TraceStyle::Async)
-        .build();
-
-    let guard_slot = CHROME_GUARD.get_or_init(|| Mutex::new(None));
-    if let Ok(mut slot) = guard_slot.lock() {
-        *slot = Some(guard);
-    }
-
-    Box::new(TargetFilterLayer::new(layer, TARGET))
+    build_log_layer(InstrumentationMode::Disabled)
 }
 
 pub fn layer<S>() -> Box<dyn Layer<S> + Send + Sync>
@@ -497,7 +457,6 @@ pub fn finalize() -> Result<()> {
     }
 
     drop_guard(LOG_GUARD.get());
-    drop_guard(CHROME_GUARD.get());
 
     Ok(())
 }

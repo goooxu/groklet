@@ -15,7 +15,6 @@ use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use xai_computer_hub_mcp_adapter::McpBridgeHandle;
 use xai_grok_mcp::servers::McpState;
 use xai_grok_tools::notification::AcknowledgedToolNotification;
 use xai_grok_tools::notification::types::ToolNotificationHandle;
@@ -49,7 +48,7 @@ pub mod result {
 }
 /// One MCP server running for a session.
 pub(crate) struct SessionMcpServer {
-    pub(crate) bridge: McpBridgeHandle,
+    pub(crate) bridge: (),
     /// The ids this server contributed to the session's advertised tool set, i.e. Dropping the server unregisters exactly these, so a native tool that shadowed a same-named MCP tool is never torn down along with it.
     pub(crate) tool_ids: Vec<ToolId>,
     /// Fixed for the server's life from the bind config it started under:

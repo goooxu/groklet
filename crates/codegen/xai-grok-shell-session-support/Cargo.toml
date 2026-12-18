@@ -20,7 +20,6 @@ xai-grok-version = { workspace = true }
 default-bazel = []
 
 [dev-dependencies]
-axum = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 
 [lints]

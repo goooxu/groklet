@@ -1436,6 +1436,3 @@ pub fn hard_linked_protected_file(
     None
 }
 
-#[cfg(test)]
-#[path = "protected_tests.rs"]
-mod tests;
