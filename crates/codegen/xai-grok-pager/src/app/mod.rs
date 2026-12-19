@@ -139,9 +139,11 @@ Session modes: pass `--grok` (~/.grok/sessions/) or `--freehand` (~/.freehand/se
 
 /// Print the API endpoint & session mode configuration guide plus the resolved `config.toml` path (read-only).
 pub fn print_config_guide() {
-    println!("{FIRST_RUN_CONFIG_GUIDE}");
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{FIRST_RUN_CONFIG_GUIDE}");
     if let Some(home) = xai_dirs::resolve_grok_home() {
-        println!("\nActive config file: {}", home.join("config.toml").display());
+        let _ = writeln!(out, "\nActive config file: {}", home.join("config.toml").display());
     }
 }
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
