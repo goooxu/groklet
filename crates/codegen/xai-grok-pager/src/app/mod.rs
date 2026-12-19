@@ -93,7 +93,7 @@ fn has_configured_credentials_fast() -> bool {
 }
 
 /// First-run configuration guide shown when neither an API key nor a custom model endpoint is configured.
-pub(crate) const FIRST_RUN_CONFIG_GUIDE: &str = "\
+pub const FIRST_RUN_CONFIG_GUIDE: &str = "\
 Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses API /v1/responses):
 
 1) API endpoint + environment variable key (Recommended)
@@ -136,6 +136,14 @@ Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses A
    export XAI_API_KEY=\"xai-...\" && prong --grok
 
 Session modes: pass `--grok` (~/.grok/sessions/) or `--freehand` (~/.freehand/sessions/), or set `[session] mode` in ~/.prong/config.toml.";
+
+/// Print the API endpoint & session mode configuration guide plus the resolved `config.toml` path (read-only).
+pub fn print_config_guide() {
+    println!("{FIRST_RUN_CONFIG_GUIDE}");
+    if let Some(home) = xai_dirs::resolve_grok_home() {
+        println!("\nActive config file: {}", home.join("config.toml").display());
+    }
+}
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
 pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
