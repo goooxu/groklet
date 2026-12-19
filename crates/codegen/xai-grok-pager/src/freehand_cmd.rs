@@ -1,4 +1,4 @@
-//! CLI helpers for `sessions` and `export` subcommands under `--session-mode freehand`.
+//! CLI helpers for `sessions` and `export` subcommands under `--freehand`.
 //!
 //! Interactive sessions and headless (`-p`) runs both use Prong's unified Minimal TUI
 //! and ACP pipeline via `xai_grok_shell::freehand::acp_bridge`.
@@ -7,10 +7,7 @@ use crate::export_cmd::ExportArgs;
 use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use xai_grok_shell::freehand::store::{
-    export_markdown, find_session, list_sessions, list_trashed_sessions, purge_session,
-    restore_session, trash_session,
-};
+use xai_grok_shell::freehand::store::{delete_session, export_markdown, find_session, list_sessions};
 
 pub fn run_sessions_list(limit: usize, all_cwds: bool) -> Result<()> {
     let cwd = std::env::current_dir().ok();
@@ -20,38 +17,9 @@ pub fn run_sessions_list(limit: usize, all_cwds: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn run_sessions_trash_list(limit: usize) -> Result<()> {
-    let trashed = list_trashed_sessions(limit);
-    if trashed.is_empty() {
-        println!("Trash is empty.");
-        return Ok(());
-    }
-    print_freehand_sessions(&trashed);
-    Ok(())
-}
-
-pub fn run_sessions_delete(id: &str, purge: bool) -> Result<()> {
-    if purge {
-        let removed = purge_session(id)?;
-        println!("Permanently deleted FreeHand session {removed}");
-    } else {
-        let dst = trash_session(id)?;
-        println!(
-            "Moved FreeHand session '{}' to trash ({}). Use `prong --freehand sessions restore {}` to recover.",
-            id,
-            dst.display(),
-            dst.file_name().and_then(|n| n.to_str()).unwrap_or(id)
-        );
-    }
-    Ok(())
-}
-
-pub fn run_sessions_restore(id: &str) -> Result<()> {
-    let restored = restore_session(id)?;
-    println!(
-        "Restored FreeHand session {}",
-        restored.file_name().and_then(|n| n.to_str()).unwrap_or(id)
-    );
+pub fn run_sessions_delete(id: &str) -> Result<()> {
+    let removed = delete_session(id)?;
+    println!("Deleted FreeHand session {removed}");
     Ok(())
 }
 

@@ -22,24 +22,10 @@ enum SessionsCommand {
         #[arg(long)]
         all: bool,
     },
-    /// Delete a session (moves to trash unless --purge is set)
+    /// Permanently delete a session from local history
     Delete {
-        /// Session id (or unique prefix/title) to delete.
+        /// Session id (or unique prefix/title in FreeHand mode) to delete.
         id: String,
-        /// Permanently delete instead of moving to trash
-        #[arg(long)]
-        purge: bool,
-    },
-    /// Restore a soft-deleted session from trash
-    Restore {
-        /// Trashed session id or unique prefix
-        id: String,
-    },
-    /// List soft-deleted sessions in trash
-    Trash {
-        /// Maximum number of trashed sessions to show
-        #[arg(short = 'n', long, default_value = "20")]
-        limit: usize,
     },
 }
 
@@ -53,11 +39,7 @@ pub async fn run(
             SessionsCommand::List { limit, all } => {
                 crate::freehand_cmd::run_sessions_list(limit, all)
             }
-            SessionsCommand::Delete { id, purge } => {
-                crate::freehand_cmd::run_sessions_delete(&id, purge)
-            }
-            SessionsCommand::Restore { id } => crate::freehand_cmd::run_sessions_restore(&id),
-            SessionsCommand::Trash { limit } => crate::freehand_cmd::run_sessions_trash_list(limit),
+            SessionsCommand::Delete { id } => crate::freehand_cmd::run_sessions_delete(&id),
         };
     }
 
@@ -76,7 +58,7 @@ pub async fn run(
             .await;
             print_sessions_grouped(&sessions);
         }
-        SessionsCommand::Delete { id, .. } => {
+        SessionsCommand::Delete { id } => {
             let auth_manager = std::sync::Arc::new(AuthManager::new_with_proxy_base_url(
                 &grok_home(),
                 agent_config.grok_com_config.clone(),
@@ -96,11 +78,6 @@ pub async fn run(
             } else {
                 println!("No session found with id {id}.");
             }
-        }
-        SessionsCommand::Restore { .. } | SessionsCommand::Trash { .. } => {
-            anyhow::bail!(
-                "Soft-delete trash/restore is only available in FreeHand mode (pass `--session-mode freehand`)."
-            );
         }
     }
 

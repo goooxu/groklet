@@ -6,16 +6,16 @@
 //! - Storage: `$FREEHAND_HOME/sessions/<YYYYMMDD-HHMMSS-6hex>/` (upstream FreeHand compatible)
 //! - Runtime: `FreehandAgent` (minimal prompt, single `bash` tool, model-editable `transcript.json`
 //!   with SHA-256 detection + `transcript.last_good.json` rollback, per-turn meter, no auto-compact,
-//!   external `git` `snapshots.git` rewind, `session.lock`, `trash/` soft-delete)
+//!   external `git` `snapshots.git` rewind, `session.lock`)
 
 use crate::agent::MvpAgent;
 use crate::extensions::notification::{PromptUsage, PromptUsageModel};
 use crate::extensions::usage::SessionUsageResponse;
 use crate::freehand::runtime::{FreehandAgent, FreehandEvent};
 use crate::freehand::store::{
-    SessionSummary, atomic_write_json, clear_title, create_session, extract_item_text,
-    find_session, fork_session_with_options_in, list_sessions, read_messages,
-    read_transcript_items, set_title, trash_session,
+    SessionSummary, atomic_write_json, clear_title, create_session, delete_session,
+    extract_item_text, find_session, fork_session_with_options_in, list_sessions, read_messages,
+    read_transcript_items, set_title,
 };
 use crate::freehand::{freehand_sessions_root, resolve_endpoint_config};
 use crate::session::fork::{ForkSessionRequest, ForkSessionResponse};
@@ -823,10 +823,10 @@ async fn handle_ext_session_delete(
         .and_then(Value::as_str)
         .ok_or_else(|| acp::Error::invalid_params().data("sessionId required"))?;
     agent.freehand_host.remove_session(&acp::SessionId::new(sid));
-    let dst = trash_session(sid).map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    let removed = delete_session(sid).map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
     crate::extensions::to_raw_response(&json!({
         "deleted": true,
-        "trashedPath": dst.to_string_lossy(),
+        "sessionId": removed,
     }))
 }
 

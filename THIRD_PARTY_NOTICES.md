@@ -21,7 +21,7 @@ This repository incorporates or derives from the following open-source works, wh
 
 ## 2. `microsoft/FreeHand` (MIT License)
 
-- **Used in:** `crates/codegen/xai-grok-shell/src/freehand/` (optional `--session-mode freehand` flat session store, minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn meter, external `git` workspace snapshots, session lock, and trash-based soft deletion)
+- **Used in:** `crates/codegen/xai-grok-shell/src/freehand/` (optional `--freehand` / `--session-mode freehand` flat session store, minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn meter, external `git` workspace snapshots, and `.state/session.lock`)
 - **Source:** https://github.com/microsoft/FreeHand (`src/freehand/prompt.md`, `src/freehand/session.py`, `src/freehand/snapshots.py`, `src/freehand/runtime/agent.py`, `src/freehand/runtime/compaction.py`)
 - **Changes:** Reimplemented in Rust inside `xai-grok-shell::freehand` and bridged into Prong's ACP/Minimal TUI runtime while preserving on-disk compatibility with `~/.freehand/`.
 - **License:** MIT License

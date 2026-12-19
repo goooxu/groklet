@@ -16,7 +16,7 @@ pub enum Command {
     Doctor(crate::doctor_cmd::DoctorArgs),
     /// List available models and exit
     Models,
-    /// List or restore sessions
+    /// List or delete local sessions
     Sessions(crate::sessions_cmd::SessionsArgs),
     /// Export a session transcript as Markdown
     Export(crate::export_cmd::ExportArgs),
@@ -116,11 +116,24 @@ pub struct PagerArgs {
     /// Working directory.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
-    /// Session management mode: `default` (Prong JSONL) or `freehand` (model-editable transcript.json + snapshots.git).
+    /// Session management mode: `grok` (`~/.grok/sessions/`) or `freehand` (`~/.freehand/sessions/`).
     #[arg(long = "session-mode", value_enum, global = true)]
     pub session_mode: Option<xai_grok_shell::freehand::SessionMode>,
-    /// Shortcut for `--session-mode freehand`.
-    #[arg(long = "freehand", global = true, action = ArgAction::SetTrue)]
+    /// Shortcut for `--session-mode grok` (Grok-compatible sessions in `~/.grok/sessions/`).
+    #[arg(
+        long = "grok",
+        global = true,
+        action = ArgAction::SetTrue,
+        conflicts_with = "freehand"
+    )]
+    pub grok: bool,
+    /// Shortcut for `--session-mode freehand` (FreeHand-compatible sessions in `~/.freehand/sessions/`).
+    #[arg(
+        long = "freehand",
+        global = true,
+        action = ArgAction::SetTrue,
+        conflicts_with = "grok"
+    )]
     pub freehand: bool,
     #[arg(skip)]
     pub leader_socket: Option<PathBuf>,
@@ -444,11 +457,16 @@ impl PagerArgs {
         }
     }
     /// Parse CLI arguments without applying side effects.
-    /// Effective CLI session-mode override (`--session-mode` takes precedence over `--freehand`).
+    /// Effective CLI session-mode override (`--session-mode` takes precedence over `--grok`/`--freehand`).
     pub fn effective_cli_session_mode(&self) -> Option<xai_grok_shell::freehand::SessionMode> {
         self.session_mode.or_else(|| {
-            self.freehand
-                .then_some(xai_grok_shell::freehand::SessionMode::Freehand)
+            if self.grok {
+                Some(xai_grok_shell::freehand::SessionMode::Grok)
+            } else if self.freehand {
+                Some(xai_grok_shell::freehand::SessionMode::Freehand)
+            } else {
+                None
+            }
         })
     }
 
@@ -467,13 +485,7 @@ impl PagerArgs {
         let mut cmd = Self::command();
         if !is_freehand {
             cmd = cmd.mut_subcommand("sessions", |sc| {
-                sc.mut_subcommand("restore", |c| c.hide(true))
-                    .mut_subcommand("trash", |c| c.hide(true))
-                    .mut_subcommand("list", |c| c.mut_arg("all", |a| a.hide(true)))
-                    .mut_subcommand("delete", |c| {
-                        c.about("Permanently delete a session from local history")
-                            .mut_arg("purge", |a| a.hide(true))
-                    })
+                sc.mut_subcommand("list", |c| c.mut_arg("all", |a| a.hide(true)))
             });
         }
         let matches = cmd.get_matches_from(std::iter::once(bin_name).chain(raw_args));
@@ -594,7 +606,7 @@ impl PagerArgs {
             return Ok(());
         };
         if xai_grok_shell::freehand::effective_session_mode_fast(self.effective_cli_session_mode())
-            == xai_grok_shell::freehand::SessionMode::Freehand
+            == Some(xai_grok_shell::freehand::SessionMode::Freehand)
         {
             if let Ok(dir) = xai_grok_shell::freehand::store::find_session(
                 &target,
@@ -696,8 +708,8 @@ impl PagerArgs {
     }
 }
 
-/// Pre-parse helper used before `clap` renders `--help` so `prong sessions --help`
-/// dynamically shows or hides FreeHand-only subcommands (`restore`, `trash`, `--purge`, `--all`).
+/// Pre-parse helper used before `clap` renders `--help` so `prong sessions list --help`
+/// dynamically shows `--all` in FreeHand mode.
 fn detect_freehand_from_argv(args: &[String]) -> bool {
     let mut explicit: Option<xai_grok_shell::freehand::SessionMode> = None;
     let mut i = 0usize;
@@ -705,7 +717,11 @@ fn detect_freehand_from_argv(args: &[String]) -> bool {
         if arg == "--" {
             break;
         }
-        if arg == "--freehand" {
+        if arg == "--grok" {
+            if explicit.is_none() {
+                explicit = Some(xai_grok_shell::freehand::SessionMode::Grok);
+            }
+        } else if arg == "--freehand" {
             if explicit.is_none() {
                 explicit = Some(xai_grok_shell::freehand::SessionMode::Freehand);
             }
@@ -724,5 +740,5 @@ fn detect_freehand_from_argv(args: &[String]) -> bool {
         i += 1;
     }
     xai_grok_shell::freehand::effective_session_mode_fast(explicit)
-        == xai_grok_shell::freehand::SessionMode::Freehand
+        == Some(xai_grok_shell::freehand::SessionMode::Freehand)
 }
