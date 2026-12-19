@@ -1833,6 +1833,7 @@ pub(crate) async fn run(
                 return Ok(finish_run(&mut app));
             }
             if matches!(materialized, MaterializedStartup::ShowPicker) {
+                app.exit_on_startup_picker_cancel = true;
                 let picker_effs = dispatch::dispatch(Action::ShowSessionPicker, &mut app);
                 if process_effects(picker_effs, &mut tasks, &mut app, &progress_tx) {
                     return Ok(finish_run(&mut app));
