@@ -793,7 +793,7 @@ async fn most_recent_session_id(
     selection: RecentSessionSelection,
 ) -> anyhow::Result<(String, Option<String>)> {
     if xai_grok_shell::freehand::effective_session_mode_fast(None)
-        == xai_grok_shell::freehand::SessionMode::Freehand
+        == Some(xai_grok_shell::freehand::SessionMode::Freehand)
     {
         let recent = xai_grok_shell::freehand::store::list_sessions(
             Some(std::path::Path::new(cwd)),
@@ -802,7 +802,7 @@ async fn most_recent_session_id(
         let first = recent.first().ok_or_else(|| {
             anyhow::anyhow!(
                 "No FreeHand session found for current directory. \
-                 Use 'prong --session-mode freehand' to start a new session."
+                 Use 'prong --freehand' to start a new session."
             )
         })?;
         let title = if first.title.trim().is_empty() {
@@ -1001,7 +1001,7 @@ async fn resolve_existing_session(
     cwd: &str,
 ) -> anyhow::Result<ResolvedExisting> {
     if xai_grok_shell::freehand::effective_session_mode_fast(None)
-        == xai_grok_shell::freehand::SessionMode::Freehand
+        == Some(xai_grok_shell::freehand::SessionMode::Freehand)
     {
         let dir = xai_grok_shell::freehand::store::find_session(
             session_id,

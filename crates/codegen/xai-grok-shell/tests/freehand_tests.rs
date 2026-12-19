@@ -13,11 +13,10 @@ use xai_grok_shell::freehand::compaction::{
 use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent, merge_rollback_items};
 use xai_grok_shell::freehand::snapshots::WorkspaceSnapshots;
 use xai_grok_shell::freehand::store::{
-    TRASHED_AT_FILE, UserMessageRecord, append_user_message_record, atomic_write_json,
-    clear_title, create_session_in, export_markdown, find_session_in, fork_session_in,
-    fork_session_with_options_in, list_sessions_in, parse_transcript_items, purge_session_in,
-    read_manifest, read_transcript_items, restore_session_in, session_summary, set_title,
-    trash_session_in, try_lock_session, validate_session_id,
+    UserMessageRecord, append_user_message_record, atomic_write_json, clear_title,
+    create_session_in, delete_session_in, export_markdown, find_session_in, fork_session_in,
+    fork_session_with_options_in, list_sessions_in, parse_transcript_items, read_manifest,
+    read_transcript_items, session_summary, set_title, try_lock_session, validate_session_id,
 };
 
 fn sample_endpoint() -> FreehandEndpointConfig {
@@ -111,7 +110,6 @@ fn upstream_freehand_session_bidirectional_compat() {
     // Synthesize a session directory matching exact upstream `microsoft/FreeHand` output
     let tmp = TempDir::new().unwrap();
     let sessions_root = tmp.path().join("sessions");
-    let trash_root = tmp.path().join("trash");
     let cwd = tmp.path().join("my-repo");
     fs::create_dir_all(&cwd).unwrap();
 
@@ -236,18 +234,16 @@ fn upstream_freehand_session_bidirectional_compat() {
     let forked = fork_session_in(&sessions_root, &dir, Some("20261217-153100-branch"), None).unwrap();
     assert_eq!(read_transcript_items(&forked).unwrap().len(), 2);
 
-    // 4. Trash & restore work cleanly
-    let trashed = trash_session_in(&sessions_root, &trash_root, sid).unwrap();
-    assert!(trashed.join(TRASHED_AT_FILE).exists());
-    let restored = restore_session_in(&sessions_root, &trash_root, sid).unwrap();
-    assert!(restored.exists());
+    // 4. Hard delete removes the upstream session cleanly
+    let removed = delete_session_in(&sessions_root, sid).unwrap();
+    assert_eq!(removed, sid);
+    assert!(!dir.exists());
 }
 
 #[test]
-fn session_lock_blocks_trash_and_restore_purge_work() {
+fn session_lock_blocks_delete_then_delete_works() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("sessions");
-    let trash = tmp.path().join("trash");
     let cwd = tmp.path().join("proj");
     fs::create_dir_all(&cwd).unwrap();
 
@@ -256,21 +252,13 @@ fn session_lock_blocks_trash_and_restore_purge_work() {
 
     {
         let _lock = try_lock_session(&dir).unwrap();
-        let err = trash_session_in(&root, &trash, "20261218-020000").unwrap_err();
+        let err = delete_session_in(&root, "20261218-020000").unwrap_err();
         assert!(err.to_string().contains("currently busy"));
     }
 
-    let trashed = trash_session_in(&root, &trash, "20261218-020000").unwrap();
+    let removed = delete_session_in(&root, "20261218-020000").unwrap();
+    assert_eq!(removed, "20261218-020000-abcdef");
     assert!(!dir.exists());
-    assert!(trashed.join(TRASHED_AT_FILE).exists());
-
-    let restored = restore_session_in(&root, &trash, "20261218-020000").unwrap();
-    assert!(restored.exists());
-    assert!(!restored.join(TRASHED_AT_FILE).exists());
-
-    let purged = purge_session_in(&root, &trash, "20261218-020000").unwrap();
-    assert_eq!(purged, "20261218-020000-abcdef");
-    assert!(!restored.exists());
 }
 
 #[test]
@@ -424,9 +412,10 @@ fn compaction_never_splits_tool_call_pair() {
         json!({"role": "assistant", "content": "done"}),
     ];
     let plan = prepare_compaction(&items, 10).expect("clean cut point found");
-    assert_eq!(plan.cut, 4);
-    let assembled = assemble_compacted_items("## Goal\nTest", &plan.kept_recent);
-    assert_eq!(assembled.len(), 3);
+    // Must never split between function_call (index 1) and function_call_output (index 2)
+    assert!(plan.cut >= 3, "cut must not split tool call/output pair: {}", plan.cut);
+    let assembled = assemble_compacted_items("<summary>\n1. Goal: Test\n</summary>", &plan.kept_recent);
+    assert_eq!(assembled.len(), 1 + plan.kept_recent.len());
     let first_text = assembled
         .first()
         .and_then(|v| v.get("content"))
@@ -435,6 +424,57 @@ fn compaction_never_splits_tool_call_pair() {
         .and_then(|v| v.as_str())
         .unwrap();
     assert!(first_text.starts_with(SUMMARY_PREFIX));
+    assert!(first_text.contains("1. Goal: Test"));
+}
+
+#[test]
+fn compaction_never_splits_parallel_tool_calls() {
+    let items = vec![
+        json!({"role": "user", "content": [{"type": "input_text", "text": "run two parallel commands"}]}),
+        json!({"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{\"command\":\"echo 1\"}"}),
+        json!({"type": "function_call", "call_id": "c2", "name": "bash", "arguments": "{\"command\":\"echo 2\"}"}),
+        json!({"type": "function_call_output", "call_id": "c1", "output": "1\n"}),
+        json!({"type": "function_call_output", "call_id": "c2", "output": "2\n"}),
+        json!({"role": "assistant", "content": "both commands finished"}),
+        json!({"role": "user", "content": [{"type": "input_text", "text": "follow up"}]}),
+        json!({"role": "assistant", "content": "all set"}),
+    ];
+
+    let total: usize = items
+        .iter()
+        .map(xai_grok_shell::freehand::compaction::estimate_tokens)
+        .sum();
+    let mut saw_split = false;
+    for budget in 1..=total {
+        if let Some(plan) = prepare_compaction(&items, budget) {
+            saw_split = true;
+            assert!(
+                plan.cut <= 1 || plan.cut >= 5,
+                "budget={budget} produced unsafe cut={} inside parallel tool call batch",
+                plan.cut
+            );
+            // Kept suffix must never contain an orphaned function_call_output.
+            let mut seen_calls = std::collections::HashSet::new();
+            for item in &plan.kept_recent {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("function_call") => {
+                        if let Some(id) = item.get("call_id").and_then(Value::as_str) {
+                            seen_calls.insert(id);
+                        }
+                    }
+                    Some("function_call_output") => {
+                        let id = item.get("call_id").and_then(Value::as_str).unwrap();
+                        assert!(
+                            seen_calls.contains(id),
+                            "budget={budget} left orphaned function_call_output({id}) in kept_recent"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(saw_split, "expected at least one compaction split across budgets");
 }
 
 #[test]
@@ -718,6 +758,28 @@ auth_provider = "test-vault"
     let cfg_disk = fs::read_to_string(dir.join("config.json")).unwrap();
     assert!(!cfg_disk.contains("minted-dynamic-token-99"));
     assert!(!cfg_disk.contains("test-vault"));
+}
+
+#[test]
+fn explicit_session_mode_has_no_silent_default_and_parses_grok_and_freehand() {
+    use xai_grok_shell::freehand::{SessionMode, resolve_session_mode};
+    assert_eq!(SessionMode::parse_str("grok"), Some(SessionMode::Grok));
+    assert_eq!(SessionMode::parse_str("freehand"), Some(SessionMode::Freehand));
+    assert_eq!(SessionMode::parse_str("default"), None);
+
+    let empty_cfg = xai_grok_shell::agent::config::Config::default();
+    // Without CLI override, env var, or config `[session] mode`, resolve_session_mode must return None
+    if std::env::var_os("PRONG_SESSION_MODE").is_none() {
+        assert_eq!(resolve_session_mode(None, &empty_cfg), None);
+    }
+    assert_eq!(
+        resolve_session_mode(Some(SessionMode::Grok), &empty_cfg),
+        Some(SessionMode::Grok)
+    );
+    assert_eq!(
+        resolve_session_mode(Some(SessionMode::Freehand), &empty_cfg),
+        Some(SessionMode::Freehand)
+    );
 }
 
 #[test]

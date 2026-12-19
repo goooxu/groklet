@@ -11,11 +11,10 @@
 //! - `log/outputs/`                     — full tool output spill files
 //! - `.state/meta.json`                 — upstream-compatible turn/token/hash metadata
 //! - `.state/transcript.last_good.json` — last API-accepted transcript for rollback
-//! - `.state/session.lock`              — exclusive `fs2` lock held during turns & trash
+//! - `.state/session.lock`              — exclusive `fs2` lock held during turns & delete
 
 use crate::freehand::{
     FreehandEndpointConfig, ensure_private_dir, freehand_home, freehand_sessions_root,
-    freehand_trash_root,
 };
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -28,8 +27,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
-
-pub const TRASHED_AT_FILE: &str = ".trashed-at";
 
 /// Minimal ~200-word Bitter-Lesson system prompt ported from microsoft/FreeHand,
 /// with a single self-invocation line so subagents run Prong itself rather than external CLIs.
@@ -232,7 +229,7 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Resul
 }
 
 /// Acquire a non-blocking exclusive lock on `<session>/.state/session.lock`.
-/// Fails immediately if another process is actively running a turn or trashing this session.
+/// Fails immediately if another process is actively running a turn or deleting this session.
 pub fn try_lock_session(session_dir: &Path) -> Result<SessionLockGuard> {
     let state_dir = session_dir.join(".state");
     fs::create_dir_all(&state_dir)?;
@@ -837,92 +834,23 @@ pub fn is_real_user_message(item: &Value) -> bool {
     !text.starts_with("[harness]") && !text.starts_with(crate::freehand::compaction::SUMMARY_PREFIX)
 }
 
-/// Soft-delete a FreeHand session by acquiring non-blocking `.state/session.lock`
-/// and moving it into `$FREEHAND_HOME/trash/<id>/` with a `.trashed-at` marker.
-pub fn trash_session_in(sessions_root: &Path, trash_root: &Path, query: &str) -> Result<PathBuf> {
-    let session_dir = find_session_in(sessions_root, query, None)?;
-    let _guard = try_lock_session(&session_dir)?;
-
-    fs::create_dir_all(trash_root)?;
-    let base_name = session_dir
+/// Permanently delete a FreeHand session after acquiring non-blocking `.state/session.lock`
+/// (refuses deletion while a turn is running in another process).
+pub fn delete_session_in(sessions_root: &Path, query: &str) -> Result<String> {
+    let dir = find_session_in(sessions_root, query, None)?;
+    let _guard = try_lock_session(&dir)?;
+    let id = dir
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("invalid session dir name"))?
+        .unwrap_or(query)
         .to_string();
-    let mut dst = trash_root.join(&base_name);
-    if dst.exists() {
-        let suffix = Uuid::new_v4().simple().to_string();
-        let short = suffix.get(..6).unwrap_or(&suffix);
-        dst = trash_root.join(format!("{base_name}-{short}"));
-    }
-    fs::rename(&session_dir, &dst).with_context(|| {
-        format!(
-            "failed moving session {} to trash {}",
-            session_dir.display(),
-            dst.display()
-        )
-    })?;
-    let _ = fs::write(dst.join(TRASHED_AT_FILE), Utc::now().to_rfc3339());
-    Ok(dst)
+    fs::remove_dir_all(&dir)
+        .with_context(|| format!("failed deleting session directory {}", dir.display()))?;
+    Ok(id)
 }
 
-pub fn trash_session(query: &str) -> Result<PathBuf> {
-    ensure_private_dir(&freehand_home());
-    trash_session_in(&freehand_sessions_root(), &freehand_trash_root(), query)
-}
-
-/// Restore a previously soft-deleted session from `$FREEHAND_HOME/trash/` back to `sessions/`.
-pub fn restore_session_in(sessions_root: &Path, trash_root: &Path, id: &str) -> Result<PathBuf> {
-    let src = find_session_in(trash_root, id, None)?;
-    let name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| anyhow::anyhow!("invalid trashed session dir"))?;
-    fs::create_dir_all(sessions_root)?;
-    let dst = sessions_root.join(name);
-    if dst.exists() {
-        bail!("cannot restore '{}': destination {} already exists", name, dst.display());
-    }
-    let _ = fs::remove_file(src.join(TRASHED_AT_FILE));
-    fs::rename(&src, &dst)?;
-    Ok(dst)
-}
-
-pub fn restore_session(id: &str) -> Result<PathBuf> {
-    restore_session_in(&freehand_sessions_root(), &freehand_trash_root(), id)
-}
-
-/// Permanently purge a session from `sessions/` or `trash/`.
-pub fn purge_session_in(sessions_root: &Path, trash_root: &Path, query: &str) -> Result<String> {
-    if let Ok(dir) = find_session_in(sessions_root, query, None) {
-        let _guard = try_lock_session(&dir)?;
-        let id = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(query)
-            .to_string();
-        fs::remove_dir_all(&dir)?;
-        return Ok(id);
-    }
-    if let Ok(dir) = find_session_in(trash_root, query, None) {
-        let id = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(query)
-            .to_string();
-        fs::remove_dir_all(&dir)?;
-        return Ok(id);
-    }
-    bail!("FreeHand session '{}' not found in sessions or trash", query)
-}
-
-pub fn purge_session(query: &str) -> Result<String> {
-    purge_session_in(&freehand_sessions_root(), &freehand_trash_root(), query)
-}
-
-/// List soft-deleted sessions currently in `$FREEHAND_HOME/trash/`.
-pub fn list_trashed_sessions(limit: usize) -> Vec<SessionSummary> {
-    list_sessions_in(&freehand_trash_root(), None, true, limit)
+pub fn delete_session(query: &str) -> Result<String> {
+    delete_session_in(&freehand_sessions_root(), query)
 }
 
 /// Export a FreeHand session transcript as Markdown.
