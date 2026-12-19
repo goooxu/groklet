@@ -8,8 +8,8 @@ This document tracks every structural, behavioral, and file-level divergence bet
 
 - **Upstream repository:** `https://github.com/xai-org/grok-build` (`origin`)
 - **Base commit:** `2bdd1d6a6369` (`Synced from monorepo`)
-- **Prong branch snapshot:** `main` @ `1b8f002` (PRs #1–#8 merged; plus pending PR #9 `feat/explicit-grok-mode` noted explicitly below)
-- **Overall delta (`origin/main..main`):** 1,710 files changed, +16,817 / -629,650 lines; workspace crates reduced from 103 → 87; `xai-grok-pager-bin` dependency graph reduced from >1,450+ to ~498 crates (zero `protoc`, zero C Git/SQLite/GUI/OTEL libraries).
+- **Prong branch snapshot:** `main` @ `384f702` (PRs #1–#9 and #11 merged)
+- **Overall delta (`origin/main..main`):** ~1,710 files changed, +16.9k / -631.7k lines; workspace crates reduced from 103 → 87; `xai-grok-pager-bin` dependency graph reduced from >1,450+ to ~498 crates (zero `protoc`, zero C Git/SQLite/GUI/OTEL libraries).
 
 ---
 
@@ -101,7 +101,7 @@ When merging upstream commits, always preserve these Prong invariants:
 - Deleted 20 dead / Fullscreen-only slash commands (`find`, `timeline`, `theme`, `compact_mode`, `timestamps`, `home`, `announcements`, `dashboard`, `docs`, `feedback`, `gboom`, `login`, `loop_cmd`, `memory`, `plan`, `remember`, `usage`, `view_plan`, `voice`, `workflows`).
 - Reduced `xai-grok-pager/src/settings/defs.rs` to 11 Minimal-effective settings.
 - Cleaned `xai-grok-shell/src/inspect/mod.rs` (removed Plugins/Marketplaces/MCP/LSP sections) and `disk_usage_cmd/` (removed `--clean`, `--clean-orphaned`, Worktrees block).
-- **Pending in PR #9 (`feat/explicit-grok-mode`):** Physically deletes standalone `prong agent` (ACP stdio backend, `-1,590 LOC`) and redundant `prong sessions` CLI subcommand (`-245 LOC`, superseded by `/resume`).
+- Physically deleted standalone `prong agent` (ACP stdio backend, `-1,590 LOC`: `agent_command.rs`, `agent_runtime.rs`, `Command::Agent`, `StdioReplayState`) and redundant `prong sessions` CLI subcommand (`-245 LOC`: `sessions_cmd.rs`, `Command::Sessions`; superseded by TUI `/resume`).
 
 ---
 
@@ -109,13 +109,13 @@ When merging upstream commits, always preserve these Prong invariants:
 
 Internal `xai-grok-*` crate names are intentionally kept unchanged to minimize upstream merge conflicts. User-facing surfaces were renamed cleanly:
 
-| Surface | Upstream `grok-build` | Prong (`main` / PR #9) | Key Files |
+| Surface | Upstream `grok-build` | Prong (`main`) | Key Files |
 |---|---|---|---|
 | Binary name | `grok` | `prong` | `xai-grok-pager-bin/Cargo.toml`, `main.rs`, `app/cli.rs` |
 | Config home & env | `~/.grok/`, `$GROK_HOME` | `~/.prong/`, `$PRONG_HOME` | `xai-dirs/src/lib.rs`, `xai-grok-pager-render/src/util.rs`, `xai-grok-workspace/src/workspace_ops.rs` |
 | Project config dirs | `.grok/` | `.prong/` | `xai-grok-config/src/compat.rs`, `xai-grok-permission-rules/src/project_config.rs`, `xai-grok-agent/src/discovery.rs`, `xai-grok-hooks/src/{discovery,trust}.rs`, `xai-grok-shell/src/{extensions/skills.rs,config/watcher.rs}` |
 | System config dir | `/etc/grok/` | `/etc/prong/` | `xai-grok-config/src/paths.rs` |
-| `--grok` session dir *(PR #9)* | `~/.grok/sessions/` | `$GROK_HOME/sessions/` (default `~/.grok/sessions/`, or `$PRONG_HOME/grok/sessions/` when only `PRONG_HOME` set) | `xai-grok-shell/src/freehand/mod.rs` (`grok_session_home`), `session/{persistence.rs,fork.rs,usage_file.rs,storage/jsonl/mod.rs,storage/search.rs}`, `extensions/{repair.rs,prompt_history.rs,suggest/history_provider.rs}` |
+| `--grok` session dir | `~/.grok/sessions/` | `$GROK_HOME/sessions/` (default `~/.grok/sessions/`, or `$PRONG_HOME/grok/sessions/` when only `PRONG_HOME` set) | `xai-grok-shell/src/freehand/mod.rs` (`grok_session_home`), `session/{persistence.rs,fork.rs,usage_file.rs,storage/jsonl/mod.rs,storage/search.rs}`, `extensions/{repair.rs,prompt_history.rs,suggest/history_provider.rs}` |
 | Terminal logo & title | Grok ring (`logo05.txt`/`logo07.txt`), title `grok` | Pronghorn Antelope braille art + `assets/icon.svg`, title `prong` | `xai-grok-pager/assets/logo/logo0{5,7}.txt`, `notifications/title.rs`, `app/mod.rs` |
 | Package version | `1.0.45` | `0.3.1` | `Cargo.toml` in `xai-grok-version`, `xai-grok-shell`, `xai-grok-pager`, `xai-grok-pager-bin` |
 | Attribution | `LICENSE` only | `LICENSE` + `THIRD_PARTY_NOTICES.md` | repo root |
@@ -129,7 +129,7 @@ FreeHand lives almost entirely in self-contained `crates/codegen/xai-grok-shell/
 1. `crates/codegen/xai-grok-shell/src/lib.rs`: `pub mod freehand;`
 2. `crates/codegen/xai-grok-shell/src/agent/config.rs`: `SessionConfig.mode: Option<SessionMode>`
 3. `crates/codegen/xai-grok-shell/src/agent/mvp_agent/{mod.rs,agent_ops.rs,acp_agent.rs}`: `freehand_host: FreehandSessionHost`, `is_freehand_mode()`, early-return dispatches in 10 `acp::Agent` methods, and `cancel_all()` in `flush_all_sessions()`
-4. `crates/codegen/xai-grok-pager/src/app/{cli.rs,mod.rs,session_startup.rs}`: `--grok` / `--freehand` / `--session-mode`, explicit-mode enforcement *(PR #9)*, `-c` / `-r` FreeHand session resolution, exit resume hint
+4. `crates/codegen/xai-grok-pager/src/app/{cli.rs,mod.rs,session_startup.rs}`: `--grok` / `--freehand` / `--session-mode` (mutually exclusive), explicit-mode enforcement, `-c` / `-r` FreeHand session resolution, exit resume hint
 5. `crates/codegen/xai-grok-pager/src/minimal/api.rs`: `is_freehand_session_mode()`
 6. `crates/codegen/xai-grok-pager-bin/src/main.rs`: `set_cli_session_mode(...)` and `Command::Export` dispatch
 
