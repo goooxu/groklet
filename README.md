@@ -112,5 +112,5 @@ prong --freehand sessions delete <id> --purge
 ## License & Attribution
 
 - Licensed under the [Apache License 2.0](LICENSE).
-- Third-party attributions, modification notices, and MIT license texts (`microsoft/FreeHand`, `pi-mono`) are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-- **Non-affiliation notice**: Prong is an independent open-source project and is not affiliated with, sponsored by, or endorsed by SpaceXAI / xAI, Microsoft Corporation, or Earendil Inc.
+- Third-party attributions, modification notices, and MIT license text (`microsoft/FreeHand`) are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Non-affiliation notice**: Prong is an independent open-source project and is not affiliated with, sponsored by, or endorsed by SpaceXAI / xAI or Microsoft Corporation.

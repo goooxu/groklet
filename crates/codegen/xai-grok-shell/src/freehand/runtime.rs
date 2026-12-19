@@ -9,8 +9,8 @@
 
 use crate::freehand::FreehandEndpointConfig;
 use crate::freehand::compaction::{
-    COMPACTION_SYSTEM_PROMPT, DEFAULT_KEEP_RECENT_TOKENS, assemble_compacted_items,
-    build_compaction_user_prompt, estimate_items_tokens, prepare_compaction,
+    DEFAULT_KEEP_RECENT_TOKENS, assemble_compacted_items, build_compaction_user_prompt,
+    compaction_system_prompt, estimate_items_tokens, prepare_compaction,
 };
 use crate::freehand::snapshots::{RewindSummary, WorkspaceSnapshots};
 use crate::freehand::store::{
@@ -596,11 +596,12 @@ impl FreehandAgent {
         let Some(plan) = prepare_compaction(&self.items, keep) else {
             bail!("not enough conversation history to compact cleanly");
         };
+        let system_prompt = compaction_system_prompt();
         let prompt = build_compaction_user_prompt(&plan);
         let req_items = vec![user_text_item(&prompt)];
         let resp = self
             .send_responses_request(
-                COMPACTION_SYSTEM_PROMPT,
+                &system_prompt,
                 &req_items,
                 false,
                 &CancellationToken::new(),

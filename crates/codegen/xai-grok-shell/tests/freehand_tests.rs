@@ -424,9 +424,10 @@ fn compaction_never_splits_tool_call_pair() {
         json!({"role": "assistant", "content": "done"}),
     ];
     let plan = prepare_compaction(&items, 10).expect("clean cut point found");
-    assert_eq!(plan.cut, 4);
-    let assembled = assemble_compacted_items("## Goal\nTest", &plan.kept_recent);
-    assert_eq!(assembled.len(), 3);
+    // Must never split between function_call (index 1) and function_call_output (index 2)
+    assert!(plan.cut >= 3, "cut must not split tool call/output pair: {}", plan.cut);
+    let assembled = assemble_compacted_items("<summary>\n1. Goal: Test\n</summary>", &plan.kept_recent);
+    assert_eq!(assembled.len(), 1 + plan.kept_recent.len());
     let first_text = assembled
         .first()
         .and_then(|v| v.get("content"))
@@ -435,6 +436,7 @@ fn compaction_never_splits_tool_call_pair() {
         .and_then(|v| v.as_str())
         .unwrap();
     assert!(first_text.starts_with(SUMMARY_PREFIX));
+    assert!(first_text.contains("1. Goal: Test"));
 }
 
 #[test]

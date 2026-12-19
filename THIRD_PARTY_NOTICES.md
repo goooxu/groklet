@@ -22,8 +22,8 @@ This repository incorporates or derives from the following open-source works, wh
 ## 2. `microsoft/FreeHand` (MIT License)
 
 - **Used in:** `crates/codegen/xai-grok-shell/src/freehand/` (optional `--session-mode freehand` flat session store, minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn meter, external `git` workspace snapshots, session lock, and trash-based soft deletion)
-- **Source:** https://github.com/microsoft/FreeHand (`src/freehand/prompt.md`, `src/freehand/session.py`, `src/freehand/snapshots.py`, `src/freehand/runtime/agent.py`, `src/freehand/runtime/compaction.py`)
-- **Changes:** Reimplemented in Rust inside `xai-grok-shell::freehand` and bridged into Prong's ACP/Minimal TUI runtime while preserving on-disk compatibility with `~/.freehand/`.
+- **Source:** https://github.com/microsoft/FreeHand (`src/freehand/prompt.md`, `src/freehand/session.py`, `src/freehand/snapshots.py`, `src/freehand/runtime/agent.py`)
+- **Changes:** Reimplemented in Rust inside `xai-grok-shell::freehand` and bridged into Prong's ACP/Minimal TUI runtime while preserving on-disk compatibility with `~/.freehand/`. Opt-in manual `/compact` uses Prong's native Apache-2.0 `xai-grok-compaction` engine rather than FreeHand's `compaction.py`.
 - **License:** MIT License
 
 ```text
@@ -52,39 +52,6 @@ SOFTWARE.
 
 ---
 
-## 3. `pi-mono` (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`) (MIT License)
-
-- **Used in:** `crates/codegen/xai-grok-shell/src/freehand/compaction.rs` (opt-in manual `/compact` rolling summary format, cut-point selection preserving tool call pairs, and token estimation, ported via `microsoft/FreeHand`'s `runtime/compaction.py`)
-- **Source:** https://github.com/badlogic/pi-mono (`packages/coding-agent/src/core/compaction/compaction.ts`, `utils.ts`, `messages.ts`)
-- **Changes:** Reimplemented in Rust for Prong's FreeHand session mode.
-- **License:** MIT License
-
-```text
-MIT License
-
-Copyright (c) 2026 Earendil Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
----
-
 ## Trademark & Non-Affiliation Notice
 
-**Prong** is an independent open-source project and is not affiliated with, sponsored by, or endorsed by SpaceXAI / xAI, Microsoft Corporation, or Earendil Inc. All product names, trademarks, and registered trademarks mentioned in attribution notices are the property of their respective owners.
+**Prong** is an independent open-source project and is not affiliated with, sponsored by, or endorsed by SpaceXAI / xAI or Microsoft Corporation. All product names, trademarks, and registered trademarks mentioned in attribution notices are the property of their respective owners.
