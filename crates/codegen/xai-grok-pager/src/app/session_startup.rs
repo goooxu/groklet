@@ -184,6 +184,8 @@ pub fn fork_response_error(resp_json: &str) -> Option<String> {
 pub enum SessionStartupIntent {
     /// Fresh session; agent picks the ID.
     NewAuto,
+    /// Open the interactive `/resume` session picker directly (bare `-r` / `--resume` in TUI).
+    ShowPicker,
     /// Fresh session with a client-chosen ID (must not exist under cwd).
     NewWithId { session_id: String },
     /// Load an existing session (strict; never create).
@@ -237,12 +239,14 @@ pub struct SessionStartupFlags<'a> {
     pub session_id: Option<&'a str>,
     /// Explicit resume id from `-r` / `--resume` (not the empty most-recent sentinel).
     pub resume_session_id: Option<&'a str>,
-    /// `--resume` with no value (most recent for cwd).
+    /// `--resume` with no value (opens `/resume` picker in interactive TUI; resumes most recent in headless or with `--fork-session`).
     pub resume_most_recent: bool,
     pub continue_last_session: bool,
     pub fork_session: bool,
     /// True when `--worktree` is set (any label, including empty default).
     pub has_worktree: bool,
+    /// True for interactive TUI invocations where bare `-r`/`--resume` should open the `/resume` picker instead of loading most-recent directly.
+    pub interactive_picker_on_bare_resume: bool,
 }
 /// Classify session-selection flags into a single intent (no I/O).
 pub fn session_startup_intent_from_flags(
@@ -285,6 +289,9 @@ pub fn session_startup_intent_from_flags(
             most_recent_for_cwd: false,
         });
     }
+    if f.resume_most_recent && !f.continue_last_session && f.interactive_picker_on_bare_resume {
+        return Ok(SessionStartupIntent::ShowPicker);
+    }
     if most_recent {
         return Ok(SessionStartupIntent::Resume {
             session_id: None,
@@ -296,6 +303,10 @@ pub fn session_startup_intent_from_flags(
 impl PagerArgs {
     /// Classify session-selection flags into a single intent (no I/O).
     pub fn session_startup_intent(&self) -> Result<SessionStartupIntent, StartupFlagError> {
+        let is_headless = self.single.is_some()
+            || self.prompt_json.is_some()
+            || self.prompt_file.is_some()
+            || self.memory_flush;
         session_startup_intent_from_flags(SessionStartupFlags {
             session_id: self.session_id.as_deref(),
             resume_session_id: self.session_to_resume(),
@@ -303,6 +314,7 @@ impl PagerArgs {
             continue_last_session: self.continue_last_session,
             fork_session: self.fork_session,
             has_worktree: self.worktree.is_some(),
+            interactive_picker_on_bare_resume: !is_headless,
         })
     }
 }
@@ -685,6 +697,8 @@ pub fn chat_mode_refuses_local_build_load(
 pub enum MaterializedStartup {
     /// Create a new session with an agent-chosen ID (or defer to welcome).
     NewAuto,
+    /// Open the interactive `/resume` session picker directly without loading a session first.
+    ShowPicker,
     /// Create a new session with this ID (`session/new` meta.sessionId).
     NewWithId { session_id: String },
     /// Strict load of an existing session.
@@ -883,6 +897,7 @@ pub async fn materialize_startup_for_cwd(
     }
     match intent {
         SessionStartupIntent::NewAuto => Ok(MaterializedStartup::NewAuto),
+        SessionStartupIntent::ShowPicker => Ok(MaterializedStartup::ShowPicker),
         SessionStartupIntent::NewWithId { session_id } => {
             if !ctx.has_worktree {
                 ensure_session_id_available(&session_id, cwd)?;
@@ -1566,9 +1581,15 @@ mod tests {
         );
     }
     #[test]
-    fn intent_resume_empty_is_most_recent() {
+    fn intent_resume_empty_opens_picker_in_tui_and_resumes_most_recent_in_headless() {
         assert_eq!(
             parse(&["grok", "--resume"])
+                .session_startup_intent()
+                .unwrap(),
+            SessionStartupIntent::ShowPicker
+        );
+        assert_eq!(
+            parse(&["grok", "-r", "-p", "hi"])
                 .session_startup_intent()
                 .unwrap(),
             SessionStartupIntent::Resume {
@@ -1655,6 +1676,7 @@ mod tests {
             continue_last_session: false,
             fork_session: true,
             has_worktree: false,
+            interactive_picker_on_bare_resume: true,
         })
         .unwrap();
         assert_eq!(from_flags, args.session_startup_intent().unwrap());

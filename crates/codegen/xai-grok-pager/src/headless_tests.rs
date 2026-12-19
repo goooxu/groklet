@@ -563,6 +563,7 @@ fn worktree_with_fork_is_rejected_at_intent() {
         continue_last_session: false,
         fork_session: true,
         has_worktree: true,
+        interactive_picker_on_bare_resume: false,
     })
     .unwrap_err();
     assert!(matches!(err, StartupFlagError::ForkWithWorktree));

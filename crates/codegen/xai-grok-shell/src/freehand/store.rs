@@ -309,6 +309,14 @@ pub fn validate_session_id(raw: &str) -> Result<&str> {
     }
 }
 
+/// Generate a FreeHand-compatible flat session ID (`YYYYMMDD-HHMMSS-6hex`).
+pub fn generate_session_id() -> String {
+    let ts = Utc::now().format("%Y%m%d-%H%M%S");
+    let hex = Uuid::new_v4().simple().to_string();
+    let short = hex.get(..6).unwrap_or(&hex);
+    format!("{ts}-{short}")
+}
+
 /// Create a new flat FreeHand session directory under `root`.
 pub fn create_session_in(
     root: &Path,
@@ -319,12 +327,7 @@ pub fn create_session_in(
 ) -> Result<PathBuf> {
     let sid = match explicit_id {
         Some(id) if !id.trim().is_empty() => validate_session_id(id)?.to_string(),
-        _ => {
-            let ts = Utc::now().format("%Y%m%d-%H%M%S");
-            let hex = Uuid::new_v4().simple().to_string();
-            let short = hex.get(..6).unwrap_or(&hex);
-            format!("{ts}-{short}")
-        }
+        _ => generate_session_id(),
     };
     let dir = root.join(&sid);
     if dir.exists() {
