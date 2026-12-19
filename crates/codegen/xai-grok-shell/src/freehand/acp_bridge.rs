@@ -198,6 +198,15 @@ pub(crate) async fn handle_new_session(
         Some(id) => {
             validate_session_id(id)
                 .map_err(|e| acp::Error::invalid_params().data(e.to_string()))?;
+            let target_dir = freehand_sessions_root().join(id);
+            let existing_sid = acp::SessionId::new(id.to_owned());
+            if target_dir.exists()
+                || agent.freehand_host.get_session(&existing_sid).is_some()
+                || agent.freehand_host.get_pending(&existing_sid).is_some()
+            {
+                return Err(acp::Error::invalid_params()
+                    .data(format!("FreeHand session '{id}' already exists")));
+            }
             id.to_owned()
         }
         None => generate_session_id(),
@@ -664,7 +673,7 @@ pub(crate) async fn try_handle_ext_method(
         "x.ai/session/close" => Some(handle_ext_session_close(agent, args).await),
         "x.ai/session/rename" => Some(handle_ext_session_rename(agent, args).await),
         "x.ai/session/delete" => Some(handle_ext_session_delete(agent, args).await),
-        "x.ai/session/fork" => Some(handle_ext_session_fork(args).await),
+        "x.ai/session/fork" => Some(handle_ext_session_fork(agent, args).await),
         "x.ai/commands/list" => Some(crate::extensions::to_raw_response(&json!({
             "commands": [
                 {"name": "compact", "description": "Manually summarize older context (opt-in)"},
@@ -959,8 +968,19 @@ async fn handle_ext_session_delete(
     }))
 }
 
-async fn handle_ext_session_fork(args: &acp::ExtRequest) -> Result<acp::ExtResponse, acp::Error> {
+async fn handle_ext_session_fork(
+    agent: &MvpAgent,
+    args: &acp::ExtRequest,
+) -> Result<acp::ExtResponse, acp::Error> {
     let req: ForkSessionRequest = crate::extensions::parse_params(args)?;
+    if agent
+        .freehand_host
+        .get_pending(&acp::SessionId::new(req.source_session_id.clone()))
+        .is_some()
+    {
+        return Err(acp::Error::invalid_params()
+            .data("cannot fork an empty FreeHand session before sending a prompt"));
+    }
     let src_dir = find_session(&req.source_session_id, Some(std::path::Path::new(&req.source_cwd)))
         .map_err(|e| acp::Error::resource_not_found(Some(e.to_string())))?;
     let new_cwd_opt = if req.new_cwd.trim().is_empty() {
