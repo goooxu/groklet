@@ -7,7 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
 use crate::render::color::blend_color;
-use crate::theme::Theme;
+use crate::theme::color_support::{ColorLevel, detect_terminal_level, quantize_color};
+use crate::theme::{Theme, ThemeKind};
 
 const LOGO: &str = include_str!("../../../assets/logo/logo07.txt");
 const LOGO_SMALL: &str = include_str!("../../../assets/logo/logo05.txt");
@@ -140,21 +141,176 @@ fn shine_opacity(diag: f32, secs: f32) -> f32 {
     (pulse + SHINE * shine).clamp(0.0, 1.0)
 }
 
-fn render_into(area: Rect, buf: &mut Buffer, theme: &Theme, logo: &str) {
+#[derive(Debug, Clone, Copy)]
+struct ProngLogoPalette {
+    horn_top: Color,
+    horn_mid: Color,
+    horn_bot: Color,
+    ear_left: Color,
+    ear_right: Color,
+    face_left: Color,
+    face_right: Color,
+    nose: Color,
+}
+
+/// Brand palette mirroring `assets/icon.svg` (sky-blue → teal → emerald lyre horns,
+/// slate swept-back ears, dual-facet origami head, and teal muzzle accent),
+/// adapted for dark RGB, light RGB (`GrokDay`), polarity-safe `terminal_native`,
+/// and ANSI-16 (`ColorLevel::Basic`) terminals.
+fn prong_palette(kind: ThemeKind, level: ColorLevel, terminal_native: bool) -> ProngLogoPalette {
+    match level {
+        ColorLevel::None => ProngLogoPalette {
+            horn_top: Color::Reset,
+            horn_mid: Color::Reset,
+            horn_bot: Color::Reset,
+            ear_left: Color::Reset,
+            ear_right: Color::Reset,
+            face_left: Color::Reset,
+            face_right: Color::Reset,
+            nose: Color::Reset,
+        },
+        ColorLevel::Basic => ProngLogoPalette {
+            horn_top: Color::LightBlue,
+            horn_mid: Color::Cyan,
+            horn_bot: Color::Green,
+            ear_left: Color::DarkGray,
+            ear_right: Color::DarkGray,
+            face_left: Color::Reset,
+            face_right: Color::DarkGray,
+            nose: Color::Cyan,
+        },
+        ColorLevel::Ansi256 | ColorLevel::TrueColor => {
+            if kind == ThemeKind::GrokDay {
+                ProngLogoPalette {
+                    horn_top: Color::Rgb(2, 132, 199),   // #0284C7 rich sky
+                    horn_mid: Color::Rgb(13, 148, 136),  // #0D9488 deep teal
+                    horn_bot: Color::Rgb(5, 150, 105),   // #059669 emerald
+                    ear_left: Color::Rgb(100, 116, 139), // #64748B slate
+                    ear_right: Color::Rgb(71, 85, 105),  // #475569 deep slate
+                    face_left: Color::Rgb(30, 41, 59),   // #1E293B charcoal
+                    face_right: Color::Rgb(71, 85, 105), // #475569 slate
+                    nose: Color::Rgb(13, 148, 136),      // #0D9488 deep teal
+                }
+            } else if terminal_native {
+                // Polarity-balanced mid-vivid tones readable on both dark and light terminal backgrounds
+                ProngLogoPalette {
+                    horn_top: Color::Rgb(14, 165, 233),  // #0EA5E9 vivid sky
+                    horn_mid: Color::Rgb(20, 184, 166),  // #14B8A6 vibrant teal
+                    horn_bot: Color::Rgb(16, 185, 129),  // #10B981 emerald
+                    ear_left: Color::Rgb(100, 116, 139), // #64748B slate
+                    ear_right: Color::Rgb(71, 85, 105),  // #475569 deep slate
+                    face_left: Color::Reset,             // native terminal fg (white on dark, black on light)
+                    face_right: Color::Rgb(148, 163, 184), // #94A3B8 cool silver
+                    nose: Color::Rgb(20, 184, 166),      // #14B8A6 vibrant teal
+                }
+            } else {
+                ProngLogoPalette {
+                    horn_top: Color::Rgb(56, 189, 248),    // #38BDF8 sky blue
+                    horn_mid: Color::Rgb(45, 212, 191),    // #2DD4BF teal
+                    horn_bot: Color::Rgb(52, 211, 153),    // #34D399 emerald
+                    ear_left: Color::Rgb(100, 116, 139),   // #64748B slate
+                    ear_right: Color::Rgb(71, 85, 105),    // #475569 deep slate
+                    face_left: Color::Rgb(241, 245, 249),  // #F1F5F9 ivory white
+                    face_right: Color::Rgb(148, 163, 184), // #94A3B8 cool silver
+                    nose: Color::Rgb(45, 212, 191),        // #2DD4BF teal
+                }
+            }
+        }
+    }
+}
+
+/// Primary brand accent color for the `Prong` title in the welcome card.
+pub fn brand_accent_color() -> Color {
+    let level = detect_terminal_level();
+    let terminal_native = crate::theme::cache::terminal_native_locked();
+    quantize_color(
+        prong_palette(Theme::current_kind(), level, terminal_native).nose,
+        level,
+    )
+}
+
+/// Assign each braille cell its Pronghorn anatomical color for both `logo05.txt` (5×11)
+/// and `logo07.txt` (7×15).
+fn prong_cell_color(
+    row: usize,
+    col: usize,
+    rows: usize,
+    cols: usize,
+    palette: ProngLogoPalette,
+) -> Color {
+    let center = cols / 2;
+    let ear_row = rows / 2;
+
+    // 1. Lyre horns (rows above the ear/crown line): sky-blue → teal → emerald gradient
+    if row < ear_row {
+        let horn_rows = ear_row.max(1);
+        let vertical_t = if horn_rows <= 1 {
+            0.0
+        } else {
+            row as f32 / (horn_rows - 1) as f32
+        };
+        let horiz_t = if cols <= 1 {
+            0.5
+        } else {
+            col as f32 / (cols - 1) as f32
+        };
+        let t = (0.65 * vertical_t + 0.35 * horiz_t).clamp(0.0, 1.0);
+        return if t < 0.5 {
+            blend_color(palette.horn_top, palette.horn_mid, t * 2.0).unwrap_or(palette.horn_top)
+        } else {
+            blend_color(palette.horn_mid, palette.horn_bot, (t - 0.5) * 2.0)
+                .unwrap_or(palette.horn_bot)
+        };
+    }
+
+    // 2. Swept-back ears & forehead crown
+    if row == ear_row {
+        let crown_half_w = if rows <= 5 { 1 } else { 2 };
+        let dist = col.abs_diff(center);
+        if dist > crown_half_w {
+            return if col < center {
+                palette.ear_left
+            } else {
+                palette.ear_right
+            };
+        }
+        return if col <= center {
+            palette.face_left
+        } else {
+            palette.face_right
+        };
+    }
+
+    // 3. Bottom row: crisp teal muzzle/nose accent
+    if row + 1 >= rows {
+        return palette.nose;
+    }
+
+    // 4. Origami dual-facet face
+    if col <= center {
+        palette.face_left
+    } else {
+        palette.face_right
+    }
+}
+
+fn render_into(area: Rect, buf: &mut Buffer, theme: &Theme, logo: &str, animated: bool) {
     let lines: Vec<&str> = non_empty_lines(logo).collect();
-    let rows = lines.len().max(1) as f32;
-    let cols = lines
+    let row_count = lines.len().max(1);
+    let col_count = lines
         .iter()
         .map(|l| l.chars().count())
         .max()
         .unwrap_or(1)
-        .max(1) as f32;
-    let secs = anim_phase_secs();
-
-    // Blend each glyph from the resting gray toward the bright text color by its shine opacity, so a sheen sweeps across the braille art
-    // Adjacent glyphs that land on the same blended color share one Span to hold down the per-frame allocation
-    let base = theme.gray;
+        .max(1);
+    let rows = row_count as f32;
+    let cols = col_count as f32;
+    let secs = if animated { anim_phase_secs() } else { 0.0 };
+    let level = detect_terminal_level();
+    let terminal_native = crate::theme::cache::terminal_native_locked();
+    let palette = prong_palette(Theme::current_kind(), level, terminal_native);
     let hilite = theme.text_primary;
+
     let logo_lines: Vec<Line> = lines
         .iter()
         .enumerate()
@@ -163,9 +319,16 @@ fn render_into(area: Rect, buf: &mut Buffer, theme: &Theme, logo: &str) {
             let mut run = String::new();
             let mut run_color: Option<Color> = None;
             for (col, ch) in line.chars().enumerate() {
-                // Sweep along the diagonal from bottom-left to top-right: the coordinate grows as col increases and row decreases
-                let diag = (col as f32 + (rows - 1.0 - row as f32)) / (cols + rows);
-                let color = blend_color(base, hilite, shine_opacity(diag, secs)).unwrap_or(base);
+                let raw = prong_cell_color(row, col, row_count, col_count, palette);
+                let color = quantize_color(
+                    if animated {
+                        let diag = (col as f32 + (rows - 1.0 - row as f32)) / (cols + rows);
+                        blend_color(raw, hilite, shine_opacity(diag, secs) * 0.45).unwrap_or(raw)
+                    } else {
+                        raw
+                    },
+                    level,
+                );
                 if run_color != Some(color) {
                     if let Some(prev) = run_color {
                         spans.push(Span::styled(
@@ -196,14 +359,14 @@ pub fn logo_visual_width(window_height: u16) -> u16 {
 
 pub fn render_logo(area: Rect, buf: &mut Buffer, theme: &Theme, window_height: u16) {
     if let Some(logo) = pick_logo(window_height) {
-        render_into(area, buf, theme, logo);
+        render_into(area, buf, theme, logo, true);
     }
 }
 
 /// Paint the tier the layout reserved rows for, so the art can never outgrow its slot.
 pub fn render_logo_tier(area: Rect, buf: &mut Buffer, theme: &Theme, tier: LogoTier) {
     if let Some(logo) = tier.art() {
-        render_into(area, buf, theme, logo);
+        render_into(area, buf, theme, logo, true);
     }
 }
 
@@ -228,7 +391,7 @@ fn full_logo_visual_width_for(hidden: bool) -> u16 {
 
 pub fn render_full_logo(area: Rect, buf: &mut Buffer, theme: &Theme) {
     if !logo_hidden() {
-        render_into(area, buf, theme, LOGO);
+        render_into(area, buf, theme, LOGO, true);
     }
 }
 
@@ -245,7 +408,7 @@ pub fn compact_logo_line_count() -> u16 {
 /// No-op when the logo is hidden.
 pub fn render_compact_logo(area: Rect, buf: &mut Buffer, theme: &Theme) {
     if !logo_hidden() {
-        render_into(area, buf, theme, LOGO_SMALL);
+        render_into(area, buf, theme, LOGO_SMALL, false);
     }
 }
 
@@ -316,6 +479,22 @@ mod tests {
             }
             secs += 0.13;
         }
+    }
+
+    #[test]
+    fn prong_cell_color_distinguishes_horns_ears_face_and_nose() {
+        let p = prong_palette(ThemeKind::GrokNight, ColorLevel::TrueColor, false);
+        // Compact 5x11 logo (`logo05.txt`)
+        let horn_tip = prong_cell_color(0, 2, 5, 11, p);
+        let ear_left = prong_cell_color(2, 1, 5, 11, p);
+        let face_left = prong_cell_color(3, 4, 5, 11, p);
+        let face_right = prong_cell_color(3, 6, 5, 11, p);
+        let nose = prong_cell_color(4, 5, 5, 11, p);
+        assert_ne!(horn_tip, ear_left);
+        assert_ne!(horn_tip, face_left);
+        assert_ne!(face_left, face_right);
+        assert_eq!(ear_left, p.ear_left);
+        assert_eq!(nose, p.nose);
     }
 
     #[test]

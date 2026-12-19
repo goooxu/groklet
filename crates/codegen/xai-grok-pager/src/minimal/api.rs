@@ -758,6 +758,11 @@ pub fn render_compact_logo(area: Rect, buf: &mut Buffer, theme: &Theme) {
     crate::views::welcome::logo::render_compact_logo(area, buf, theme);
 }
 
+/// [`crate::views::welcome::logo::brand_accent_color`].
+pub fn brand_accent_color() -> ratatui::style::Color {
+    crate::views::welcome::logo::brand_accent_color()
+}
+
 // The `committed` marker lives on `ScrollbackEntry` so it survives `shift_remove`/`remove_from`
 // The scan cursor and expand ring live on `ScrollbackState`
 // Only minimal drives these; they are `pub(crate)` in `scrollback/*` and reached exclusively through the wrappers below
