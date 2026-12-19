@@ -63,7 +63,7 @@ pub struct PagerArgs {
         long = "grok",
         global = true,
         action = ArgAction::SetTrue,
-        conflicts_with = "freehand"
+        conflicts_with_all = ["freehand", "session_mode"]
     )]
     pub grok: bool,
     /// Shortcut for `--session-mode freehand` (FreeHand-compatible sessions in `~/.freehand/sessions/`).
@@ -71,7 +71,7 @@ pub struct PagerArgs {
         long = "freehand",
         global = true,
         action = ArgAction::SetTrue,
-        conflicts_with = "grok"
+        conflicts_with_all = ["grok", "session_mode"]
     )]
     pub freehand: bool,
     #[arg(skip)]
