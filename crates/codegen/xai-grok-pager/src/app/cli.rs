@@ -16,13 +16,6 @@ pub enum Command {
     Models,
     /// Export a session transcript as Markdown
     Export(crate::export_cmd::ExportArgs),
-    /// Print version information
-    #[command(visible_alias = "v")]
-    Version {
-        /// Emit machine-readable JSON output.
-        #[arg(long)]
-        json: bool,
-    },
     /// Show what the prong home (~/.prong) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),

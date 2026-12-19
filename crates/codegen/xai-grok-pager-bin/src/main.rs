@@ -46,7 +46,6 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             | Command::Doctor(_)
             | Command::Models
             | Command::Export(_)
-            | Command::Version { .. }
             | Command::DiskUsage(_),
         ) => (Entrypoint::Cli, Interactivity::Unattended),
         None if is_interactive => return None,
@@ -66,7 +65,6 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Export(_)
-            | Command::Version { .. }
             | Command::DiskUsage(_),
         ) => false,
     }
@@ -697,21 +695,6 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
     let update_config = build_update_config();
     if let Some(command) = args.command.take() {
         match command {
-            Command::Version { json } => {
-                if json {
-                    let payload = serde_json::json!({
-                        "currentVersion": env!("VERSION_WITH_COMMIT"),
-                        "channel": xai_grok_update::channel_name().unwrap_or("unknown"),
-                    });
-                    println!("{}", serde_json::to_string(&payload)?);
-                } else {
-                    write_version(
-                        &mut std::io::stdout().lock(),
-                        xai_grok_update::channel_label(),
-                    )?;
-                }
-                return Ok(());
-            }
             Command::Doctor(_) => {
                 unreachable!("doctor was consumed before runtime startup")
             }
@@ -1264,19 +1247,18 @@ mod tests {
         }
     }
     #[test]
-    fn version_flags_and_doctor_are_distinct_early_intents() {
-        let version = PagerArgs::try_parse_from(["grok", "--version"]).unwrap();
+    fn version_setup_and_doctor_are_distinct_early_intents() {
+        let version = PagerArgs::try_parse_from(["prong", "--version"]).unwrap();
         assert!(version.version);
+        assert!(!version.setup_guide);
         assert!(version.command.is_none());
-        let short = PagerArgs::try_parse_from(["grok", "-v"]).unwrap();
+        let short = PagerArgs::try_parse_from(["prong", "-v"]).unwrap();
         assert!(short.version);
         assert!(short.command.is_none());
-        let subcommand = PagerArgs::try_parse_from(["grok", "version"]).unwrap();
-        assert!(!subcommand.version);
-        assert!(matches!(
-            subcommand.command,
-            Some(Command::Version { json: false })
-        ));
+        let setup = PagerArgs::try_parse_from(["prong", "--setup"]).unwrap();
+        assert!(setup.setup_guide);
+        assert!(!setup.version);
+        assert!(setup.command.is_none());
     }
     #[cfg(all(feature = "jemalloc", unix))]
     struct TempHeapDump(std::path::PathBuf);
