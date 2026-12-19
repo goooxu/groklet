@@ -927,6 +927,7 @@ pub async fn run_single_turn(
         continue_last_session: options.continue_last_session,
         fork_session: options.fork_session,
         has_worktree: worktree.is_some(),
+        interactive_picker_on_bare_resume: false,
     })
     .map_err(|e| anyhow::anyhow!("{e}"))
     .inspect_err(|_| {
@@ -960,7 +961,7 @@ pub async fn run_single_turn(
     let t_session = Instant::now();
     xai_grok_telemetry::startup::enter(crate::acp::StartupPhase::SessionCreate);
     let opened = match (materialized, worktree.as_ref()) {
-        (MaterializedStartup::NewAuto, Some(spec)) => {
+        (MaterializedStartup::NewAuto | MaterializedStartup::ShowPicker, Some(spec)) => {
             open_session_in_new_worktree(&acp_tx, &cwd, spec, None).await
         }
         (MaterializedStartup::NewWithId { session_id }, Some(spec)) => {
@@ -984,7 +985,9 @@ pub async fn run_single_turn(
             )
             .await
         }
-        (MaterializedStartup::NewAuto, None) => open_session(&acp_tx, &cwd, None, None).await,
+        (MaterializedStartup::NewAuto | MaterializedStartup::ShowPicker, None) => {
+            open_session(&acp_tx, &cwd, None, None).await
+        }
         (MaterializedStartup::NewWithId { session_id }, None) => {
             open_session_with_id(&acp_tx, &cwd, &session_id).await
         }

@@ -1772,7 +1772,7 @@ pub(crate) async fn run(
                 git_ref: args.worktree_ref.clone(),
             })
         }
-        MaterializedStartup::NewAuto => None,
+        MaterializedStartup::NewAuto | MaterializedStartup::ShowPicker => None,
     };
     if let Some(action) = startup_action {
         let effs = dispatch::dispatch(action, &mut app);
@@ -1824,8 +1824,19 @@ pub(crate) async fn run(
     if minimal_will_open_session(&term_state, &app) {
         if app.session_startup_allowed() {
             let effs = dispatch::dispatch(Action::NewSession, &mut app);
+            // Track Minimal's initial empty session as an unused husk so picking
+            // an existing session via `/resume` (or `-r`) cleans it up immediately.
+            if let ActiveView::Agent(id) = app.active_view {
+                app.optimistic_home_husk = Some(id);
+            }
             if process_effects(effs, &mut tasks, &mut app, &progress_tx) {
                 return Ok(finish_run(&mut app));
+            }
+            if matches!(materialized, MaterializedStartup::ShowPicker) {
+                let picker_effs = dispatch::dispatch(Action::ShowSessionPicker, &mut app);
+                if process_effects(picker_effs, &mut tasks, &mut app, &progress_tx) {
+                    return Ok(finish_run(&mut app));
+                }
             }
             presenter.request_presentation(&mut app, terminal, false);
         } else {
