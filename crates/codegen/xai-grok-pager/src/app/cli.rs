@@ -4,8 +4,6 @@ use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
-    /// Run Prong without the interactive UI
-    Agent(Box<AgentArgs>),
     /// Show the configuration Prong discovers for this directory
     Inspect {
         /// Emit machine-readable JSON output.
@@ -30,63 +28,6 @@ pub enum Command {
     /// Show what the prong home (~/.prong) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),
-}
-/// Arguments for the `agent` subcommand.
-#[derive(Debug, clap::Args, Clone)]
-pub struct AgentArgs {
-    #[arg(skip)]
-    pub reauthenticate: bool,
-    /// Model ID to use
-    #[arg(short = 'm', long = "model", value_name = "MODEL")]
-    pub model: Option<String>,
-    /// Reasoning effort for reasoning models
-    #[clap(
-        long = "reasoning-effort",
-        visible_alias = "effort",
-        value_name = "EFFORT",
-        overrides_with = "reasoning_effort"
-    )]
-    pub reasoning_effort: Option<String>,
-    #[arg(skip)]
-    pub yolo: bool,
-    /// Path to an agent profile file.
-    #[arg(long = "agent-profile", value_name = "PATH")]
-    pub agent_profile: Option<PathBuf>,
-    #[arg(skip)]
-    pub plugin_dirs: Vec<PathBuf>,
-    #[arg(skip)]
-    pub leader: bool,
-    #[arg(skip)]
-    pub no_leader: bool,
-    #[command(flatten)]
-    pub headless: HeadlessArgs,
-    #[arg(skip)]
-    pub cli_chat_proxy_base_url: Option<String>,
-    /// Override the public xAI API base URL.
-    #[arg(long = "xai-api-base-url")]
-    pub xai_api_base_url: Option<String>,
-    /// Agent runtime mode
-    #[command(subcommand)]
-    pub mode: Option<AgentCmd>,
-}
-impl AgentArgs {
-    /// Third-party plugins are disabled; always returns an empty list.
-    pub fn canonical_plugin_dirs(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-}
-/// Agent sub-subcommands.
-#[derive(Debug, Subcommand, Clone)]
-pub enum AgentCmd {
-    /// Run the agent over stdio (ACP JSON-RPC)
-    Stdio,
-}
-#[derive(Debug, clap::Args, Clone, Default)]
-pub struct HeadlessArgs {
-    #[arg(skip)]
-    pub grok_ws_origin: Option<String>,
-    #[arg(skip)]
-    pub grok_ws_url: Option<String>,
 }
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -477,7 +418,7 @@ impl PagerArgs {
             .map(std::path::Path::new)
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .filter(|n| *n == "prong" || *n == "agent")
+            .filter(|n| *n == "prong")
             .unwrap_or("prong")
             .to_owned();
         let raw_args: Vec<String> = std::env::args().skip(1).collect();

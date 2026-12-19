@@ -10,7 +10,7 @@
 
 ## Design
 
-- **Display mode**: Scrollback-native Minimal terminal UI + headless mode (`prong -p` / `prong agent stdio`)
+- **Display mode**: Scrollback-native Minimal terminal UI + headless mode (`prong --grok -p` / `prong --freehand -p`)
 - **Permission mode**: Auto-review (fast-path rules + LLM safety classifier)
 - **Inference protocol**: OpenAI Responses API (`/v1/responses`), supporting API-key, dynamic `[auth_provider.*]` command credentials, and keyless custom `base_url` endpoints with SSE streaming and automatic non-streaming fallback
 - **Pure-local core**: 17 local tools (`ReadFile`, `Write`, `SearchReplace`, `ListDir`, `Grep`, `Bash`, `TaskOutput`, `WaitTasks`, `KillTask`, `Monitor`, `Task`, `SendSubagentMessage`, `TodoWrite`, `UpdateGoal`, `AskUserQuestion`), local JSONL sessions, local Hooks, local Skills, and local Subagents

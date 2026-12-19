@@ -199,7 +199,7 @@ pub(crate) mod workspace_sync;
 mod xt_filter;
 pub(crate) use crate::terminal::{kitty_flags_pushed, kitty_releases_reported};
 use anyhow::Context as _;
-pub use cli::{AgentArgs, AgentCmd, Command, HeadlessArgs, OutputFormat, PagerArgs};
+pub use cli::{Command, OutputFormat, PagerArgs};
 use crossterm::cursor::{self, SetCursorStyle};
 use crossterm::event;
 use crossterm::execute;
@@ -2004,19 +2004,6 @@ mod tests {
         let (use_leader, reason) = resolve_use_leader(false, true, &cfg, None, true, None);
         assert!(!use_leader);
         assert_eq!(reason, None);
-    }
-    /// clap accepts top-level --leader with agent subcommand, so main() must reject the combination at runtime.
-    #[test]
-    fn cli_top_level_leader_with_agent_subcommand_parses_flag() {
-        let args = try_parse_pager(&["grok-pager", "--leader", "agent"]).unwrap();
-        assert!(args.leader);
-        assert!(matches!(args.command, Some(Command::Agent(_))));
-    }
-    #[test]
-    fn cli_top_level_no_leader_with_agent_subcommand_parses_flag() {
-        let args = try_parse_pager(&["grok-pager", "--no-leader", "agent"]).unwrap();
-        assert!(args.no_leader);
-        assert!(matches!(args.command, Some(Command::Agent(_))));
     }
     #[test]
     fn remote_settings_none_falls_through_to_default() {
