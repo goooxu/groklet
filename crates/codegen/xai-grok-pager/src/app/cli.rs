@@ -27,6 +27,7 @@ pub enum Command {
     about = "Prong — lightweight pure-local AI coding agent",
     after_help = "Configuration:\n  Run `prong --setup` for ~/.prong/config.toml API endpoint examples\n  (env_key, keyless base_url, [auth_provider.*], XAI_API_KEY).",
     disable_version_flag = true,
+    disable_help_subcommand = true,
     next_display_order = None,
     help_template = "\
 {before-help}{about-with-newline}
