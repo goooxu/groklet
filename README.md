@@ -84,9 +84,8 @@ prong --grok -p "Summarize the repository structure"
 prong --freehand -p "List all Rust crates" --output-format json
 prong --grok -p "Run tests and fix failures" --output-format streaming-json
 
-# Resume or inspect local sessions
+# Resume, export, or inspect local state
 prong --grok -c                       # continue most recent Grok session (~/.grok/sessions/)
-prong --grok sessions list
 prong --grok export <session-id>
 prong models
 prong du
@@ -96,7 +95,7 @@ prong doctor
 
 ## Session modes (`--grok` vs. `--freehand`)
 
-Prong ships two symmetric, upstream-compatible local session modes selectable explicitly via `--grok` / `--freehand` / `--session-mode <grok|freehand>`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml`:
+Prong ships two symmetric, upstream-compatible local session modes selectable explicitly via `--grok` / `--freehand` / `--session-mode <grok|freehand>`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml` (use `/resume` inside the TUI to browse, search, resume, or delete sessions):
 
 - **`--grok`** (on-disk compatible with [`xai-org/grok-build`](https://github.com/xai-org/grok-build)): Harness-managed JSONL sessions under `$GROK_HOME/sessions/<cwd>/<uuid>/` (default `~/.grok/sessions/`), 17 local tools, local Hooks/Skills/Subagents, and automatic context compaction.
 - **`--freehand`** (on-disk compatible with [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)): Flat sessions under `$FREEHAND_HOME/sessions/YYYYMMDD-HHMMSS-<6hex>/` (default `~/.freehand/sessions/`), single `bash` tool + ~200-word minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn context/token/elapsed meter, auto-compaction off (manual `/compact` available), external `git` workspace snapshots under `$FREEHAND_HOME/snapshots/` (`/rewind`), and `.state/session.lock`.
@@ -104,17 +103,14 @@ Prong ships two symmetric, upstream-compatible local session modes selectable ex
 ```sh
 # Grok mode (sessions in ~/.grok/sessions/)
 prong --grok
+prong --grok -c
 prong --grok -r <session-id>
-prong --grok sessions list
-prong --grok sessions delete <id>
 
 # FreeHand mode (sessions in ~/.freehand/sessions/)
 prong --freehand
 prong --freehand -p "Inspect the repo and run tests" --output-format json
 prong --freehand -c
 prong --freehand -r <session-id>
-prong --freehand sessions list
-prong --freehand sessions delete <id>
 ```
 
 ## License & Attribution

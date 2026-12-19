@@ -45,7 +45,6 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Models
-            | Command::Sessions(_)
             | Command::Export(_)
             | Command::Version { .. }
             | Command::DiskUsage(_),
@@ -66,7 +65,6 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
         Some(
             Command::Inspect { .. }
             | Command::Doctor(_)
-            | Command::Sessions(_)
             | Command::Export(_)
             | Command::Version { .. }
             | Command::DiskUsage(_),
@@ -730,24 +728,6 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 return xai_grok_pager::disk_usage_cmd::run(disk_usage_args);
             }
-            Command::Sessions(sessions_args) => {
-                init_tracing_simple("cli");
-                let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
-                let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
-                    .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
-                let effective_mode = xai_grok_shell::freehand::resolve_session_mode(
-                    args.effective_cli_session_mode(),
-                    &agent_config,
-                )
-                .ok_or(xai_grok_pager::app::SessionModeRequiredError)?;
-                xai_grok_shell::freehand::set_cli_session_mode(effective_mode);
-                return xai_grok_pager::sessions_cmd::run(
-                    sessions_args,
-                    &agent_config,
-                    effective_mode,
-                )
-                .await;
-            }
             Command::Export(export_args) => {
                 init_tracing_simple("cli");
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
@@ -1174,8 +1154,6 @@ mod tests {
     fn utility_commands_skip_managed_policy_heal() {
         for args in [
             vec!["grok", "inspect"],
-            vec!["grok", "mcp", "list"],
-            vec!["grok", "sessions", "list"],
             vec!["grok", "version"],
         ] {
             let args = PagerArgs::try_parse_from(args).unwrap();

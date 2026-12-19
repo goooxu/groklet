@@ -1,5 +1,5 @@
 pub use crate::headless::OutputFormat;
-use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueHint};
+use clap::{ArgAction, Parser, Subcommand, ValueHint};
 use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
@@ -14,8 +14,6 @@ pub enum Command {
     Doctor(crate::doctor_cmd::DoctorArgs),
     /// List available models and exit
     Models,
-    /// List or delete local sessions
-    Sessions(crate::sessions_cmd::SessionsArgs),
     /// Export a session transcript as Markdown
     Export(crate::export_cmd::ExportArgs),
     /// Print version information
@@ -421,16 +419,7 @@ impl PagerArgs {
             .filter(|n| *n == "prong")
             .unwrap_or("prong")
             .to_owned();
-        let raw_args: Vec<String> = std::env::args().skip(1).collect();
-        let is_freehand = detect_freehand_from_argv(&raw_args);
-        let mut cmd = Self::command();
-        if !is_freehand {
-            cmd = cmd.mut_subcommand("sessions", |sc| {
-                sc.mut_subcommand("list", |c| c.mut_arg("all", |a| a.hide(true)))
-            });
-        }
-        let matches = cmd.get_matches_from(std::iter::once(bin_name).chain(raw_args));
-        Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+        Self::parse_from(std::iter::once(bin_name).chain(std::env::args().skip(1)))
     }
     /// Apply launch-directory path anchoring and `--cwd` after early commands have been dispatched without filesystem or process initialization.
     pub fn apply_cwd(self) -> anyhow::Result<Self> {
@@ -647,39 +636,4 @@ impl PagerArgs {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     }
-}
-
-/// Pre-parse helper used before `clap` renders `--help` so `prong sessions list --help`
-/// dynamically shows `--all` in FreeHand mode.
-fn detect_freehand_from_argv(args: &[String]) -> bool {
-    let mut explicit: Option<xai_grok_shell::freehand::SessionMode> = None;
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--grok" {
-            if explicit.is_none() {
-                explicit = Some(xai_grok_shell::freehand::SessionMode::Grok);
-            }
-        } else if arg == "--freehand" {
-            if explicit.is_none() {
-                explicit = Some(xai_grok_shell::freehand::SessionMode::Freehand);
-            }
-        } else if let Some(val) = arg.strip_prefix("--session-mode=") {
-            if let Some(m) = xai_grok_shell::freehand::SessionMode::parse_str(val) {
-                explicit = Some(m);
-            }
-        } else if arg == "--session-mode" {
-            if let Some(next) = args.get(i + 1)
-                && let Some(m) = xai_grok_shell::freehand::SessionMode::parse_str(next)
-            {
-                explicit = Some(m);
-                i += 1;
-            }
-        }
-        i += 1;
-    }
-    xai_grok_shell::freehand::effective_session_mode_fast(explicit)
-        == Some(xai_grok_shell::freehand::SessionMode::Freehand)
 }

@@ -1,4 +1,4 @@
-//! CLI helpers for `sessions` and `export` subcommands under `--freehand`.
+//! CLI helper for `export` subcommand under `--freehand`.
 //!
 //! Interactive sessions and headless (`-p`) runs both use Prong's unified Minimal TUI
 //! and ACP pipeline via `xai_grok_shell::freehand::acp_bridge`.
@@ -7,21 +7,7 @@ use crate::export_cmd::ExportArgs;
 use anyhow::{Context, Result};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use xai_grok_shell::freehand::store::{delete_session, export_markdown, find_session, list_sessions};
-
-pub fn run_sessions_list(limit: usize, all_cwds: bool) -> Result<()> {
-    let cwd = std::env::current_dir().ok();
-    let filter = if all_cwds { None } else { cwd.as_deref() };
-    let sessions = list_sessions(filter, limit);
-    print_freehand_sessions(&sessions);
-    Ok(())
-}
-
-pub fn run_sessions_delete(id: &str) -> Result<()> {
-    let removed = delete_session(id)?;
-    println!("Deleted FreeHand session {removed}");
-    Ok(())
-}
+use xai_grok_shell::freehand::store::{export_markdown, find_session};
 
 pub fn run_export(args: ExportArgs) -> Result<()> {
     let dir = find_session(&args.session_id, None)?;
@@ -45,25 +31,4 @@ pub fn run_export(args: ExportArgs) -> Result<()> {
         io::stdout().write_all(md.as_bytes())?;
     }
     Ok(())
-}
-
-fn print_freehand_sessions(sessions: &[xai_grok_shell::freehand::store::SessionSummary]) {
-    if sessions.is_empty() {
-        println!("No FreeHand sessions found.");
-        return;
-    }
-    println!(
-        "{:<24}  {:<10}  {:<6}  {}",
-        "SESSION ID", "CREATED", "TURNS", "TITLE"
-    );
-    for s in sessions {
-        let created = s.created.get(..s.created.len().min(10)).unwrap_or(&s.created);
-        let title = if s.title.trim().is_empty() {
-            "(untitled)"
-        } else {
-            s.title.as_str()
-        };
-        let short: String = title.chars().take(54).collect();
-        println!("{:<24}  {:<10}  {:<6}  {}", s.id, created, s.turns, short);
-    }
 }

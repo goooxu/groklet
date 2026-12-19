@@ -41,7 +41,6 @@ pub mod notifications;
 pub mod obf;
 pub mod recent_dirs;
 pub mod scrollback;
-pub mod sessions_cmd;
 pub mod settings;
 pub mod signal_streams;
 pub mod slash;
