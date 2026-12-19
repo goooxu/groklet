@@ -78,7 +78,7 @@ impl Default for JsonlStorageAdapter {
 impl JsonlStorageAdapter {
     pub fn new() -> Self {
         Self {
-            dir_mode: SessionDirMode::FromRoot(crate::util::grok_home::grok_home()),
+            dir_mode: SessionDirMode::FromRoot(crate::freehand::grok_session_home()),
             #[cfg(test)]
             update_append_probe: None,
             #[cfg(test)]

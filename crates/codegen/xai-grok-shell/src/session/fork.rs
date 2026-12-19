@@ -59,7 +59,7 @@ pub async fn fork_session(
 ) -> io::Result<ForkSessionResponse> {
     let t0 = std::time::Instant::now();
 
-    let root_dir = grok_home();
+    let root_dir = crate::freehand::grok_session_home();
     let storage = JsonlStorageAdapter::with_root(root_dir.clone());
 
     // Build source and target Info
