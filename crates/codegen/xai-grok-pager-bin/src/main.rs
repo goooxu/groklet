@@ -528,7 +528,7 @@ fn main() {
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
         return;
     }
-    if args.config_guide {
+    if args.setup_guide {
         xai_grok_pager::app::print_config_guide();
         return;
     }

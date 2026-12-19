@@ -32,7 +32,7 @@ pub enum Command {
     name = "prong",
     version = xai_grok_version::full_version(),
     about = "Prong — lightweight pure-local AI coding agent",
-    after_help = "Configuration:\n  Run `prong --config` (or `prong --setup`) for ~/.prong/config.toml API endpoint examples\n  (env_key, keyless base_url, [auth_provider.*], XAI_API_KEY).",
+    after_help = "Configuration:\n  Run `prong --setup` for ~/.prong/config.toml API endpoint examples\n  (env_key, keyless base_url, [auth_provider.*], XAI_API_KEY).",
     disable_version_flag = true,
     next_display_order = None,
     help_template = "\
@@ -54,8 +54,8 @@ pub struct PagerArgs {
     #[arg(short = 'v', short_alias = 'V', long = "version", action = ArgAction::SetTrue)]
     pub version: bool,
     /// Show API endpoint and session mode configuration examples (~/.prong/config.toml) and exit
-    #[arg(long = "config", visible_alias = "setup", action = ArgAction::SetTrue)]
-    pub config_guide: bool,
+    #[arg(long = "setup", action = ArgAction::SetTrue)]
+    pub setup_guide: bool,
     /// Working directory.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
