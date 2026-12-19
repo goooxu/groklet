@@ -64,7 +64,7 @@ pub(crate) fn print_welcome_card(
         Span::styled(
             "Prong",
             Style::default()
-                .fg(theme.accent_user)
+                .fg(minimal_api::brand_accent_color())
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!("  v{version}"), theme.muted()),

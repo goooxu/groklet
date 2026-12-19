@@ -93,7 +93,7 @@ fn has_configured_credentials_fast() -> bool {
 }
 
 /// First-run configuration guide shown when neither an API key nor a custom model endpoint is configured.
-pub(crate) const FIRST_RUN_CONFIG_GUIDE: &str = "\
+pub const FIRST_RUN_CONFIG_GUIDE: &str = "\
 Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses API /v1/responses):
 
 1) API endpoint + environment variable key (Recommended)
@@ -136,6 +136,16 @@ Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses A
    export XAI_API_KEY=\"xai-...\" && prong --grok
 
 Session modes: pass `--grok` (~/.grok/sessions/) or `--freehand` (~/.freehand/sessions/), or set `[session] mode` in ~/.prong/config.toml.";
+
+/// Print the API endpoint & session mode configuration guide plus the resolved `config.toml` path (read-only).
+pub fn print_config_guide() {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{FIRST_RUN_CONFIG_GUIDE}");
+    if let Some(home) = xai_dirs::resolve_grok_home() {
+        let _ = writeln!(out, "\nActive config file: {}", home.join("config.toml").display());
+    }
+}
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
 pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
@@ -993,14 +1003,14 @@ pub async fn run(
         memory_enabled_override: args.memory_enabled_override(),
         memory_override_flag: args.memory_override_flag(),
         disable_web_search: args.disable_web_search,
-        todo_gate: args.todo_gate,
+        todo_gate: false,
         laziness_debug_log: None,
         storage_mode: args.storage_mode.clone(),
         client_identifier: args.client_identifier.clone(),
         terminal: args.terminal,
         fs_read: args.fs_read,
         fs_write: args.fs_write,
-        installer: args.installer.clone(),
+        installer: None,
         remote_settings: remote_settings.clone(),
         system_prompt_override: args.system_prompt_override.clone(),
         rules: args.rules.clone(),
@@ -1236,7 +1246,6 @@ pub async fn run(
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
         resume_session: None,
-        load_session: None,
         continue_last_session: false,
         session_id: None,
         fork_session: false,
@@ -2069,17 +2078,6 @@ mod tests {
     fn cli_short_r_parses_session_id() {
         let args = try_parse_pager(&["grok-pager", "-r", "abc-123"]).unwrap();
         assert_eq!(args.session_to_resume(), Some("abc-123"));
-    }
-    #[test]
-    fn cli_load_alias_parses_session_id() {
-        let args = try_parse_pager(&["grok-pager", "--load", "abc-123"]).unwrap();
-        assert_eq!(args.session_to_resume(), Some("abc-123"));
-    }
-    #[test]
-    fn cli_resume_preferred_over_load() {
-        let mut args = try_parse_pager(&["grok-pager", "--resume", "from-resume"]).unwrap();
-        args.load_session = Some("from-load".into());
-        assert_eq!(args.session_to_resume(), Some("from-resume"));
     }
     #[test]
     fn cli_continue_flag_parses() {
