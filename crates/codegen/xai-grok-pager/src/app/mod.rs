@@ -22,6 +22,94 @@ pub(crate) mod deferred_subagent_finishes;
 pub use crate::link_opener;
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
+
+/// Marker error for first-run unconfigured startup: printed directly without an `Error:` prefix.
+#[derive(Debug)]
+pub struct FirstRunGuideError;
+
+impl std::fmt::Display for FirstRunGuideError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(FIRST_RUN_CONFIG_GUIDE)
+    }
+}
+
+impl std::error::Error for FirstRunGuideError {}
+
+/// Fast pre-terminal check: returns `true` if `XAI_API_KEY` or at least one usable
+/// `[model.*]` entry (custom endpoint, inline `api_key`, resolved `env_key`, or `auth_provider`)
+/// is configured, using the exact same policy as `MvpAgent::initialize`.
+fn has_configured_credentials_fast() -> bool {
+    if xai_grok_shell::agent::auth_method::has_xai_api_key_env() {
+        return true;
+    }
+    let Ok(cfg) = xai_grok_shell::config::load_agent_config_disk_only() else {
+        return false;
+    };
+    if cfg.grok_com_config.api_key_auth_disabled() {
+        return false;
+    }
+    cfg.config_models.values().any(|m| {
+        let has_inline = m.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        let has_env = m.env_key.as_ref().is_some_and(|ek| {
+            ek.names()
+                .iter()
+                .any(|n| std::env::var(n).ok().is_some_and(|v| !v.trim().is_empty()))
+        });
+        let has_provider = m
+            .auth_provider
+            .as_deref()
+            .is_some_and(|p| cfg.auth_providers.contains_key(p));
+        let is_custom = m.base_url.as_deref().is_some_and(|u| {
+            !u.trim().is_empty() && !u.contains("api.x.ai") && !u.contains("grok.com")
+        });
+        has_inline || has_env || has_provider || is_custom
+    })
+}
+
+/// First-run configuration guide shown when neither an API key nor a custom model endpoint is configured.
+pub(crate) const FIRST_RUN_CONFIG_GUIDE: &str = "\
+Welcome to Prong! Before starting, configure an API endpoint (OpenAI Responses API /v1/responses):
+
+1) API endpoint + environment variable key (Recommended)
+   Create ~/.prong/config.toml (or $PRONG_HOME/config.toml):
+
+     [models]
+     default = \"my-model\"
+
+     [model.my-model]
+     model = \"gpt-4.1\"
+     base_url = \"https://api.openai.com/v1\"
+     env_key = \"OPENAI_API_KEY\"
+
+   Then export OPENAI_API_KEY=\"sk-...\" and run `prong`.
+
+2) Keyless local / self-hosted endpoint (vLLM, SGLang, Ollama, internal server)
+   Omit `env_key` in ~/.prong/config.toml:
+
+     [models]
+     default = \"local\"
+
+     [model.local]
+     model = \"my-local-model\"
+     base_url = \"http://127.0.0.1:8000/v1\"
+
+3) Dynamic command credentials (1Password, pass, Keychain, SSO CLI — key never stored on disk)
+   Add an [auth_provider.<name>] table in ~/.prong/config.toml:
+
+     [auth_provider.vault]
+     command = \"pass\"
+     args = [\"show\", \"api/openai\"]
+     token_ttl_secs = 3600
+
+     [model.my-model]
+     model = \"my-model\"
+     base_url = \"https://api.example.com/v1\"
+     auth_provider = \"vault\"
+
+4) Quick start with xAI directly (no config.toml required)
+   export XAI_API_KEY=\"xai-...\" && prong
+
+Tip: Pass `--freehand` (or set `[session] mode = \"freehand\"`) for FreeHand-compatible sessions.";
 /// Off-thread full-file syntax highlight upgrade for edit diffs.
 pub mod edit_highlight_worker;
 /// Off-thread Mermaid diagram render worker (out of process) + per-session cache.
@@ -967,6 +1055,11 @@ pub async fn run(
         crate::render::draw::spawn_writer_thread()
             .context("failed to spawn the term-writer thread")?;
     let cursor_blink = event_loop::load_initial_ui_config().cursor_blink;
+    // Pre-flight check BEFORE initializing the terminal so unconfigured first runs
+    // print a clean setup guide with zero blank lines or terminal flicker.
+    if !has_configured_credentials_fast() {
+        return Err(FirstRunGuideError.into());
+    }
     let TerminalInit {
         mut terminal,
         screen_mode,
@@ -1101,6 +1194,18 @@ pub async fn run(
             return Err(f.error);
         }
     };
+    if connection.needs_login {
+        let _agent_guard =
+            crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
+        let _ = restore_terminal(
+            terminal,
+            writer_thread,
+            ReaderThread::detached(),
+            screen_mode,
+        );
+        crate::unified_log::flush_blocking().await;
+        return Err(FirstRunGuideError.into());
+    }
     let agent_guard =
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
@@ -1234,10 +1339,12 @@ fn print_exit_resume_hint(info: &ExitInfo, max_width: usize, w: &mut impl Write)
         let _ = writeln!(w);
     }
     let _ = writeln!(w, "Resume this session with:");
-    if info.minimal {
-        let _ = writeln!(w, "  grok --minimal --resume {}", info.session_id);
+    if xai_grok_shell::freehand::effective_session_mode_fast(None)
+        == xai_grok_shell::freehand::SessionMode::Freehand
+    {
+        let _ = writeln!(w, "  prong --freehand --resume {}", info.session_id);
     } else {
-        let _ = writeln!(w, "  grok --resume {}", info.session_id);
+        let _ = writeln!(w, "  prong --resume {}", info.session_id);
     }
 }
 /// Screen-mode relaunch failure fallback (same quit tail as plain resume).
@@ -1593,10 +1700,10 @@ pub(crate) fn set_terminal_title(title: &str) {
 fn terminal_title_string(title: &str) -> String {
     let sanitized: String = title.chars().filter(|c| !c.is_control()).collect();
     if sanitized.is_empty() {
-        "grok".into()
+        "prong".into()
     } else {
-        let truncated: String = sanitized.chars().take(80 - 6).collect();
-        format!("{} - grok", truncated)
+        let truncated: String = sanitized.chars().take(80 - 8).collect();
+        format!("{} - prong", truncated)
     }
 }
 #[cfg(test)]
@@ -1646,11 +1753,11 @@ mod tests {
     fn terminal_title_strips_control_characters() {
         assert_eq!(
             terminal_title_string("evil\x07\x1b]52;c;payload\x07title"),
-            "evil]52;c;payloadtitle - grok"
+            "evil]52;c;payloadtitle - prong"
         );
-        assert_eq!(terminal_title_string("\x07\x1b\x00"), "grok");
-        assert_eq!(terminal_title_string(""), "grok");
-        assert_eq!(terminal_title_string("My chat"), "My chat - grok");
+        assert_eq!(terminal_title_string("\x07\x1b\x00"), "prong");
+        assert_eq!(terminal_title_string(""), "prong");
+        assert_eq!(terminal_title_string("My chat"), "My chat - prong");
     }
     #[test]
     fn hunk_tracker_mode_nothing_set_is_none() {
@@ -2236,7 +2343,7 @@ mod tests {
         print_exit_resume_hint(&bare_exit_info("sess-abc", true), 80, &mut buf);
         assert_eq!(
             String::from_utf8(buf).unwrap(),
-            "\nResume this session with:\n  grok --minimal --resume sess-abc\n"
+            "\nResume this session with:\n  prong --resume sess-abc\n"
         );
     }
     #[test]

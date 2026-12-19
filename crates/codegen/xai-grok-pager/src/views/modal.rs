@@ -374,10 +374,11 @@ pub enum PaletteCommand {
 }
 /// Build the default set of palette entries with section grouping.
 pub(crate) fn default_palette_entries(
-    sharing_enabled: bool,
+    _sharing_enabled: bool,
     slash: &crate::slash::SlashController,
 ) -> Vec<PaletteEntry> {
     let screen_mode = slash.screen_mode();
+    let is_freehand = crate::minimal_api::is_freehand_session_mode();
     let mut entries = vec![
         PaletteEntry {
             label: "Session".into(),
@@ -390,34 +391,19 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::NewSession,
         },
         PaletteEntry {
-            label: "New Session in Worktree".into(),
-            shortcut: "Ctrl+P → worktree".into(),
-            command: PaletteCommand::NewSessionInWorktree,
-        },
-        PaletteEntry {
-            label: "Agent Dashboard".into(),
-            shortcut: "/dashboard".into(),
-            command: PaletteCommand::SlashCommand("/dashboard".into()),
-        },
-        PaletteEntry {
-            label: "Back to Home".into(),
-            shortcut: "/home".into(),
-            command: PaletteCommand::Home,
-        },
-        PaletteEntry {
-            label: "Delete This Session".into(),
-            shortcut: "/delete".into(),
-            command: PaletteCommand::SlashCommand("/delete".into()),
-        },
-        PaletteEntry {
             label: "Resume Session".into(),
             shortcut: "/resume".into(),
             command: PaletteCommand::SlashCommand("/resume".into()),
         },
         PaletteEntry {
-            label: "Share Session".into(),
-            shortcut: "/share".into(),
-            command: PaletteCommand::SlashCommand("/share".into()),
+            label: "Fork Session".into(),
+            shortcut: "/fork".into(),
+            command: PaletteCommand::SlashCommand("/fork".into()),
+        },
+        PaletteEntry {
+            label: "Rewind Conversation / Files".into(),
+            shortcut: "/rewind".into(),
+            command: PaletteCommand::SlashCommand("/rewind".into()),
         },
         PaletteEntry {
             label: "Rename Session".into(),
@@ -430,9 +416,19 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::SlashCommand("/session-info".into()),
         },
         PaletteEntry {
-            label: "Send Feedback".into(),
-            shortcut: "/feedback".into(),
-            command: PaletteCommand::OpenFeedbackModal,
+            label: "Export Transcript".into(),
+            shortcut: "/export".into(),
+            command: PaletteCommand::SlashCommand("/export".into()),
+        },
+        PaletteEntry {
+            label: "Copy Last Reply".into(),
+            shortcut: "/copy".into(),
+            command: PaletteCommand::SlashCommand("/copy".into()),
+        },
+        PaletteEntry {
+            label: "Delete This Session".into(),
+            shortcut: "/delete".into(),
+            command: PaletteCommand::SlashCommand("/delete".into()),
         },
         PaletteEntry {
             label: "Context".into(),
@@ -450,14 +446,14 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::SlashCommand("/context".into()),
         },
         PaletteEntry {
-            label: "View Plan".into(),
-            shortcut: "/view-plan".into(),
-            command: PaletteCommand::SlashCommand("/view-plan".into()),
+            label: "Conversation History".into(),
+            shortcut: "/history".into(),
+            command: PaletteCommand::SlashCommand("/history".into()),
         },
         PaletteEntry {
-            label: "Memory".into(),
-            shortcut: "/memory".into(),
-            command: PaletteCommand::Memory,
+            label: "Session Recap".into(),
+            shortcut: "/recap".into(),
+            command: PaletteCommand::SlashCommand("/recap".into()),
         },
         PaletteEntry {
             label: "Model & Input".into(),
@@ -468,6 +464,11 @@ pub(crate) fn default_palette_entries(
             label: "Switch Model".into(),
             shortcut: "/model".into(),
             command: PaletteCommand::SlashCommand("/model ".into()),
+        },
+        PaletteEntry {
+            label: "Reasoning Effort".into(),
+            shortcut: "/effort".into(),
+            command: PaletteCommand::SlashCommand("/effort ".into()),
         },
         PaletteEntry {
             label: "Always Approve Mode".into(),
@@ -484,67 +485,40 @@ pub(crate) fn default_palette_entries(
             shortcut: "Ctrl+G".into(),
             command: PaletteCommand::EditPromptExternal,
         },
-        PaletteEntry {
-            label: "Tools".into(),
-            shortcut: String::new(),
-            command: PaletteCommand::SectionHeader("Tools".into()),
-        },
-        PaletteEntry {
-            label: "Hooks".into(),
-            shortcut: "/hooks".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::Hooks,
-            ),
-        },
-        PaletteEntry {
-            label: "Plugins".into(),
-            shortcut: "/plugins".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::Plugins,
-            ),
-        },
-        PaletteEntry {
-            label: "Marketplace".into(),
-            shortcut: "/marketplace".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::Marketplace,
-            ),
-        },
-        PaletteEntry {
-            label: "Skills".into(),
-            shortcut: "/skills".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::Skills,
-            ),
-        },
-        PaletteEntry {
-            label: "Workflows".into(),
-            shortcut: "/workflows".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::Workflows,
-            ),
-        },
-        PaletteEntry {
-            label: "MCP Servers".into(),
-            shortcut: "/mcps".into(),
-            command: PaletteCommand::OpenExtensionsTab(
-                crate::views::extensions_modal::ExtensionsTab::McpServers,
-            ),
-        },
-        PaletteEntry {
-            label: "Manage Agents".into(),
-            shortcut: "/config-agents".into(),
-            command: PaletteCommand::OpenAgentsModal,
-        },
+    ];
+    if !is_freehand {
+        entries.extend([
+            PaletteEntry {
+                label: "Local Extensions".into(),
+                shortcut: String::new(),
+                command: PaletteCommand::SectionHeader("Local Extensions".into()),
+            },
+            PaletteEntry {
+                label: "Hooks".into(),
+                shortcut: "/hooks".into(),
+                command: PaletteCommand::OpenExtensionsTab(
+                    crate::views::extensions_modal::ExtensionsTab::Hooks,
+                ),
+            },
+            PaletteEntry {
+                label: "Skills".into(),
+                shortcut: "/skills".into(),
+                command: PaletteCommand::OpenExtensionsTab(
+                    crate::views::extensions_modal::ExtensionsTab::Skills,
+                ),
+            },
+            PaletteEntry {
+                label: "Manage Subagents".into(),
+                shortcut: "/config-agents".into(),
+                command: PaletteCommand::OpenAgentsModal,
+            },
+        ]);
+    }
+    entries.extend([
         PaletteEntry {
             label: "Other".into(),
             shortcut: String::new(),
             command: PaletteCommand::SectionHeader("Other".into()),
-        },
-        PaletteEntry {
-            label: "Switch Theme".into(),
-            shortcut: "/theme".into(),
-            command: PaletteCommand::SlashCommand("/theme ".into()),
         },
         PaletteEntry {
             label: "Settings".into(),
@@ -561,27 +535,12 @@ pub(crate) fn default_palette_entries(
             command: PaletteCommand::KeyboardShortcuts,
         },
         PaletteEntry {
-            label: "How-to Guides".into(),
-            shortcut: "/docs".into(),
-            command: PaletteCommand::HowTo,
-        },
-        PaletteEntry {
-            label: "Tutorial".into(),
-            shortcut: "/tutorial".into(),
-            command: PaletteCommand::SlashCommand("/tutorial".into()),
-        },
-        PaletteEntry {
             label: "Quit".into(),
             shortcut: "Ctrl+Q".into(),
             command: PaletteCommand::Quit,
         },
-    ];
+    ]);
     entries.retain(|entry| {
-        if !sharing_enabled
-            && matches!(&entry.command, PaletteCommand::SlashCommand(s) if s.trim() == "/share")
-        {
-            return false;
-        }
         if let PaletteCommand::SlashCommand(text) = &entry.command
             && let Some(invocation) = crate::slash::parse_invocation(text.trim())
             && !slash

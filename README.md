@@ -18,12 +18,12 @@
 
 ## Quick install (Linux x86_64)
 
-Download the single self-contained binary from GitHub Releases:
+Download the single 100% static binary (zero glibc dependency — works on Rocky/RHEL/CentOS, Ubuntu, Debian, Alpine) from GitHub Releases:
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/goooxu/prong/releases/latest/download/prong-x86_64-unknown-linux-gnu.tar.gz \
-  | tar -xz -C ~/.local/bin
+curl -fsSL https://github.com/goooxu/prong/releases/latest/download/prong-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz -C ~/.local/bin prong
 prong --version
 ```
 
@@ -92,20 +92,21 @@ prong doctor
 
 ## Session modes (`default` vs. `freehand`)
 
-Prong ships two coexisting local session managers selectable via `--session-mode`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml`:
+Prong ships two coexisting local session managers selectable via `--freehand` / `--session-mode`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml`:
 
 - **`default` (Prong)**: Harness-managed JSONL sessions under `~/.prong/sessions/<cwd>/<uuid>/`, 17 local tools, and automatic context compaction.
 - **`freehand`** (on-disk compatible with [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)): Flat sessions under `$FREEHAND_HOME/sessions/YYYYMMDD-HHMMSS-<6hex>/` (default `~/.freehand/sessions/`), single `bash` tool + ~200-word minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn context/token/elapsed meter, auto-compaction off (manual `/compact` available), external `git` workspace snapshots under `$FREEHAND_HOME/snapshots/` (`/rewind`), `.state/session.lock`, and soft-delete trash (`$FREEHAND_HOME/trash/`).
 
 ```sh
-# Switch via CLI flag (or PRONG_SESSION_MODE=freehand, or [session] mode = "freehand")
-prong --session-mode freehand
-prong --session-mode freehand -p "Inspect the repo and run tests" --output-format json
-prong --session-mode freehand -c
-prong --session-mode freehand sessions list
-prong --session-mode freehand sessions delete <id>      # soft-delete to ~/.freehand/trash/
-prong --session-mode freehand sessions restore <id>
-prong --session-mode freehand sessions delete <id> --purge
+# Switch via --freehand (or --session-mode freehand, PRONG_SESSION_MODE=freehand, or [session] mode = "freehand")
+prong --freehand
+prong --freehand -p "Inspect the repo and run tests" --output-format json
+prong --freehand -c
+prong --freehand -r <session-id>
+prong --freehand sessions list
+prong --freehand sessions delete <id>      # soft-delete to ~/.freehand/trash/
+prong --freehand sessions restore <id>
+prong --freehand sessions delete <id> --purge
 ```
 
 ## License & Attribution

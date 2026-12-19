@@ -595,7 +595,7 @@ fn shutdown_and_flush_telemetry(exit_code: i32) -> ! {
 }
 fn finalize_span_profile() {
     if let Some(path) = xai_grok_telemetry::span_profile::finalize() {
-        eprintln!("grok: span profile written to {}", path.display());
+        eprintln!("prong: span profile written to {}", path.display());
     }
 }
 #[tracing::instrument(level = "debug", skip_all)]
@@ -729,7 +729,7 @@ async fn run_agent_command(
         None,
     );
     if let Some(warning) = launch_yolo.blocked_warning {
-        eprintln!("grok: {warning}");
+        eprintln!("prong: {warning}");
     }
     agent_config.default_yolo_mode = launch_yolo.yolo;
     agent_config.default_auto_mode = xai_grok_shell::util::config::effective_auto_for_launch(
@@ -1340,7 +1340,7 @@ fn main() {
         xai_grok_update::channel_name().unwrap_or_default(),
     ));
     let args = PagerArgs::parse_cli();
-    if let Some(mode) = args.session_mode {
+    if let Some(mode) = args.effective_cli_session_mode() {
         xai_grok_shell::freehand::set_cli_session_mode(mode);
     }
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
@@ -1362,7 +1362,7 @@ fn main() {
         xai_grok_shell::agent::external_otel_pin::strip_conflicting_process_env();
     }
     let args = configure_process_env(args).unwrap_or_else(|err| {
-        eprintln!("grok: {err:#}");
+        eprintln!("prong: {err:#}");
         std::process::exit(1);
     });
     xai_grok_pager::memory_trace::start(xai_grok_pager::memory_trace::default_dir());
@@ -1408,7 +1408,7 @@ fn main() {
     builder.worker_threads(workers.get()).enable_all();
     let runtime =
         xai_tty_utils::runtime::build_with_blocking_pool(&mut builder).unwrap_or_else(|e| {
-            eprintln!("grok: failed to start tokio runtime: {e}");
+            eprintln!("prong: failed to start tokio runtime: {e}");
             shutdown_and_flush_telemetry(1);
         });
     let result = run_and_shutdown(runtime, async_main(args), RUNTIME_SHUTDOWN_GRACE);
@@ -1418,7 +1418,10 @@ fn main() {
         finalize_span_profile();
         let report = match e.downcast_ref::<xai_grok_pager::app::StartupFailure>() {
             Some(startup) => startup.user_report(),
-            None => format!("Error: {e:#}"),
+            None => match e.downcast_ref::<xai_grok_pager::app::FirstRunGuideError>() {
+                Some(guide) => guide.to_string(),
+                None => format!("Error: {e:#}"),
+            },
         };
         xai_grok_pager::best_effort_stderr::eprint_line(&report);
         drop(_sentry_guard);
@@ -1564,7 +1567,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
                 let effective_mode = xai_grok_shell::freehand::resolve_session_mode(
-                    args.session_mode,
+                    args.effective_cli_session_mode(),
                     &agent_config,
                 );
                 return xai_grok_pager::sessions_cmd::run(
@@ -1579,7 +1582,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 let agent_config = xai_grok_shell::config::load_agent_config_disk_only()
                     .unwrap_or_default();
                 let effective_mode = xai_grok_shell::freehand::resolve_session_mode(
-                    args.session_mode,
+                    args.effective_cli_session_mode(),
                     &agent_config,
                 );
                 if effective_mode == xai_grok_shell::freehand::SessionMode::Freehand {
@@ -1612,7 +1615,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
             None,
         );
         if let Some(warning) = launch_yolo.blocked_warning {
-            eprintln!("grok: {warning}");
+            eprintln!("prong: {warning}");
         }
         let json_schema = args
             .json_schema

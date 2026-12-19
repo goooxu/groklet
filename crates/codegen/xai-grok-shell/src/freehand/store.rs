@@ -31,10 +31,13 @@ use uuid::Uuid;
 
 pub const TRASHED_AT_FILE: &str = ".trashed-at";
 
-/// Minimal ~200-word Bitter-Lesson system prompt ported from microsoft/FreeHand.
+/// Minimal ~200-word Bitter-Lesson system prompt ported from microsoft/FreeHand,
+/// with a single self-invocation line so subagents run Prong itself rather than external CLIs.
 pub const FREEHAND_PROMPT_TEMPLATE: &str = r#"You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
 
 Tool: bash.
+
+If you need to spawn a subagent, invoke this runtime in headless mode via `{own_cmd} --freehand -p "<task>"`; do not invoke other external AI CLIs on PATH (such as claude or freehand).
 
 Your editable context is stored in {transcript_path}. The framework writes it after every turn. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work.
 
@@ -254,13 +257,37 @@ pub fn try_lock_session(session_dir: &Path) -> Result<SessionLockGuard> {
     Ok(SessionLockGuard { file })
 }
 
-/// Render the FreeHand system prompt bound to `session_dir/transcript.json`.
+/// Shell-safe command that reaches this Prong executable (used for self-spawned subagents).
+pub fn own_prong_command() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "prong".to_string();
+    };
+    let exe_canon = dunce::canonicalize(&exe).unwrap_or(exe);
+    if exe_canon.file_name().and_then(|n| n.to_str()) == Some("prong")
+        && let Some(path_var) = std::env::var_os("PATH")
+        && std::env::split_paths(&path_var).any(|dir| {
+            let cand = dir.join("prong");
+            cand.is_file() && dunce::canonicalize(&cand).unwrap_or(cand) == exe_canon
+        })
+    {
+        return "prong".to_string();
+    }
+    let s = exe_canon.to_string_lossy();
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_'))
+    {
+        s.into_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Render the FreeHand system prompt bound to `session_dir/transcript.json` and this executable.
 pub fn render_prompt(session_dir: &Path, interactive: bool) -> String {
     let transcript_path = session_dir.join("transcript.json");
-    let mut prompt = FREEHAND_PROMPT_TEMPLATE.replace(
-        "{transcript_path}",
-        &transcript_path.to_string_lossy(),
-    );
+    let mut prompt = FREEHAND_PROMPT_TEMPLATE
+        .replace("{transcript_path}", &transcript_path.to_string_lossy())
+        .replace("{own_cmd}", &own_prong_command());
     if interactive {
         prompt.push_str(INTERACTIVE_NOTE);
     } else {

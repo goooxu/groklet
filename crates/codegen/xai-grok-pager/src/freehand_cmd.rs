@@ -37,7 +37,7 @@ pub fn run_sessions_delete(id: &str, purge: bool) -> Result<()> {
     } else {
         let dst = trash_session(id)?;
         println!(
-            "Moved FreeHand session '{}' to trash ({}). Use `prong --session-mode freehand sessions restore {}` to recover.",
+            "Moved FreeHand session '{}' to trash ({}). Use `prong --freehand sessions restore {}` to recover.",
             id,
             dst.display(),
             dst.file_name().and_then(|n| n.to_str()).unwrap_or(id)

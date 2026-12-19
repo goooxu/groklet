@@ -127,8 +127,10 @@ fn render_dim_line(buf: &mut Buffer, row: Rect, theme: &Theme, text: &str) {
     buf.set_span(row.x + 1, row.y, &Span::styled(text, style), row.width);
 }
 
-/// `/resume` session picker: Enter picks a session.
-const RESUME_FOOTER: &str = "\u{2191}/\u{2193} navigate \u{00b7} enter confirm \u{00b7} esc cancel";
+/// `/resume` session picker: Enter picks a session; `d` / `Ctrl+D` arms delete confirmation.
+const RESUME_FOOTER: &str =
+    "\u{2191}/\u{2193} navigate \u{00b7} enter confirm \u{00b7} d/ctrl+d delete \u{00b7} esc cancel";
+const RESUME_DELETE_FOOTER: &str = "Delete this session?  y confirm \u{00b7} n cancel";
 
 /// `/mcps` list: Enter expands tools; reconnect is space (off then on); `r` re-lists status.
 const MCPS_FOOTER: &str = "\u{2191}/\u{2193} navigate \u{00b7} space enable/disable \u{00b7} r refresh \u{00b7} enter expand \u{00b7} esc cancel";
@@ -196,6 +198,7 @@ fn render_resume(
         entries,
         state,
         source_filter,
+        pending_delete,
         ..
     }) = &mut agent.active_modal
     else {
@@ -284,7 +287,21 @@ fn render_resume(
         filter_rect: None,
     });
 
-    render_footer(buf, footer_row, theme, RESUME_FOOTER);
+    if pending_delete.is_some() {
+        buf.set_style(footer_row, Style::default().bg(Color::Reset));
+        let warn_style = Style::default()
+            .fg(theme.accent_user)
+            .bg(Color::Reset)
+            .add_modifier(Modifier::BOLD);
+        buf.set_span(
+            footer_row.x + 1,
+            footer_row.y,
+            &Span::styled(RESUME_DELETE_FOOTER, warn_style),
+            footer_row.width,
+        );
+    } else {
+        render_footer(buf, footer_row, theme, RESUME_FOOTER);
+    }
     None
 }
 

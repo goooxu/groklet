@@ -1000,6 +1000,38 @@ async fn resolve_existing_session(
     session_id: &str,
     cwd: &str,
 ) -> anyhow::Result<ResolvedExisting> {
+    if xai_grok_shell::freehand::effective_session_mode_fast(None)
+        == xai_grok_shell::freehand::SessionMode::Freehand
+    {
+        let dir = xai_grok_shell::freehand::store::find_session(
+            session_id,
+            Some(std::path::Path::new(cwd)),
+        )
+        .map_err(|_| anyhow::anyhow!("FreeHand session '{session_id}' does not exist"))?;
+        let summary = xai_grok_shell::freehand::store::session_summary(&dir);
+        let canonical_id = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(session_id)
+            .to_string();
+        let cwd_norm =
+            dunce::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
+        let original_cwd = summary.as_ref().and_then(|s| {
+            let p = PathBuf::from(&s.cwd);
+            let p_norm = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            (p_norm != cwd_norm).then_some(p)
+        });
+        let title = summary
+            .map(|s| s.title)
+            .filter(|t| !t.trim().is_empty());
+        return Ok(ResolvedExisting {
+            id: canonical_id,
+            original_cwd,
+            title,
+            deferred_local_miss: false,
+            suppress_code_restore: false,
+        });
+    }
     if let Some(local_id) = xai_grok_shell::session::resolve_local_session(session_id, cwd) {
         tracing::info!(session_id = %session_id, local_id = %local_id, "Session found locally");
         if !in_place_restore_code_allowed(ctx.restore_code, ctx.has_worktree, session_id, &local_id)

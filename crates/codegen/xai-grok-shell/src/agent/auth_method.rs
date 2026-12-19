@@ -98,24 +98,16 @@ pub fn build_auth_methods(inputs: AuthMethodsBuildInputs<'_>) -> BuiltAuthMethod
         preferred_method,
     } = inputs;
 
-    match preferred_method {
-        Some(PreferredAuthMethod::ApiKey) => build_pinned_api_key(has_external_api_key),
-        Some(PreferredAuthMethod::Oidc) => build_pinned_oidc(
-            has_cached_token,
-            has_enterprise_oidc,
-            enterprise_oidc_issuer,
-            login_label,
-            has_auth_provider_command,
-        ),
-        None => build_unpinned(
-            has_external_api_key,
-            has_cached_token,
-            has_enterprise_oidc,
-            enterprise_oidc_issuer,
-            login_label,
-            has_auth_provider_command,
-        ),
-    }
+    // Prong is pure-local (API key / dynamic auth_provider / custom endpoint only; OAuth removed).
+    let _ = (
+        has_cached_token,
+        has_enterprise_oidc,
+        enterprise_oidc_issuer,
+        login_label,
+        has_auth_provider_command,
+        preferred_method,
+    );
+    build_pinned_api_key(has_external_api_key)
 }
 
 fn build_pinned_api_key(has_external_api_key: bool) -> BuiltAuthMethods {

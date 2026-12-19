@@ -622,22 +622,14 @@ fn render_config_status_line(
         );
     }
 }
-/// Idle status: `minimal · [/fullscreen to go back ·] /help`, plus the auto-set note.
+/// Idle status line: shows `freehand · /help` in FreeHand mode, `/help` in default mode.
 fn render_idle_hint(buf: &mut Buffer, area: Rect, theme: &Theme) {
     let style = theme.dim().bg(Color::Reset);
     buf.set_style(area, style);
-    let auto = xai_grok_pager::app::minimal_auto_set_for_mouse_leak();
-    let switch_back = xai_grok_pager::app::minimal_show_switch_back_to_fullscreen();
-    let hint = match (auto, switch_back) {
-        (true, true) => {
-            "minimal · auto-set on JetBrains/Windows due to JetBrains mouse reporting issues \
-             · /fullscreen to go back · /help"
-        }
-        (true, false) => {
-            "minimal · auto-set on JetBrains/Windows due to JetBrains mouse reporting issues · /help"
-        }
-        (false, true) => "minimal · /fullscreen to go back · /help",
-        (false, false) => "minimal · /help",
+    let hint = if xai_grok_pager::minimal_api::is_freehand_session_mode() {
+        "freehand \u{00b7} /help"
+    } else {
+        "/help"
     };
     buf.set_span(area.x, area.y, &Span::styled(hint, style), area.width);
 }
@@ -934,18 +926,9 @@ mod tests {
         let idle = read(&buf);
         assert!(idle.contains("/help"), "idle hint: {idle:?}");
         assert!(
-            !idle.contains("/fullscreen"),
-            "cold start must not show switch-back: {idle:?}"
+            !idle.contains("minimal") && !idle.contains("/fullscreen"),
+            "idle hint must not show obsolete minimal/fullscreen copy: {idle:?}"
         );
-        xai_grok_pager::app::set_minimal_show_switch_back_to_fullscreen_for_test(true);
-        let mut buf = Buffer::empty(area);
-        render_minimal_status(&mut buf, area, &a, &None, None, &theme);
-        let switched = read(&buf);
-        assert!(
-            switched.contains("/fullscreen to go back"),
-            "relaunch into minimal must show switch-back: {switched:?}"
-        );
-        xai_grok_pager::app::set_minimal_show_switch_back_to_fullscreen_for_test(false);
         let mut a = agent();
         a.session.state = AgentState::TurnRunning;
         let mut buf = Buffer::empty(area);
