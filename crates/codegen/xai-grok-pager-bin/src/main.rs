@@ -229,12 +229,6 @@ fn configure_process_env(mut args: PagerArgs) -> Result<PagerArgs> {
     flag_dashboard_at_startup_if_requested(&mut args)?;
     let args = args.apply_cwd()?;
     unsafe {
-        if let Some(mode) = args.compaction_mode.as_deref() {
-            std::env::set_var("GROK_COMPACTION_MODE", mode);
-        }
-        if let Some(detail) = args.compaction_detail.as_deref() {
-            std::env::set_var("GROK_COMPACTION_DETAIL", detail);
-        }
         if args.chat() {
             std::env::set_var(xai_grok_shell::agent::chat_modes::GROK_CHAT_MODE_ENV, "1");
         }
@@ -751,7 +745,6 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
         if args.memory_flush
             && headless_prompt.is_none()
             && args.resume_session.is_none()
-            && args.load_session.is_none()
             && !args.continue_last_session
         {
             anyhow::bail!("--memory-flush without a prompt requires --resume/-r or --continue/-c");
@@ -784,7 +777,7 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
             args.verbatim,
             xai_grok_pager::headless::HeadlessOptions {
                 session_id: args.session_id.clone(),
-                resume: args.resume_session.or(args.load_session),
+                resume: args.resume_session,
                 resume_title_pinned: args.resume_target_pinned,
                 cwd: args.cwd,
                 yolo: launch_yolo.yolo,

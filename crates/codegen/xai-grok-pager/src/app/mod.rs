@@ -1003,14 +1003,14 @@ pub async fn run(
         memory_enabled_override: args.memory_enabled_override(),
         memory_override_flag: args.memory_override_flag(),
         disable_web_search: args.disable_web_search,
-        todo_gate: args.todo_gate,
+        todo_gate: false,
         laziness_debug_log: None,
         storage_mode: args.storage_mode.clone(),
         client_identifier: args.client_identifier.clone(),
         terminal: args.terminal,
         fs_read: args.fs_read,
         fs_write: args.fs_write,
-        installer: args.installer.clone(),
+        installer: None,
         remote_settings: remote_settings.clone(),
         system_prompt_override: args.system_prompt_override.clone(),
         rules: args.rules.clone(),
@@ -1246,7 +1246,6 @@ pub async fn run(
         crate::acp::spawn::AgentShutdownGuard::new(cancel.clone(), connection.agent_thread.take());
     let effective_args = PagerArgs {
         resume_session: None,
-        load_session: None,
         continue_last_session: false,
         session_id: None,
         fork_session: false,
@@ -2079,17 +2078,6 @@ mod tests {
     fn cli_short_r_parses_session_id() {
         let args = try_parse_pager(&["grok-pager", "-r", "abc-123"]).unwrap();
         assert_eq!(args.session_to_resume(), Some("abc-123"));
-    }
-    #[test]
-    fn cli_load_alias_parses_session_id() {
-        let args = try_parse_pager(&["grok-pager", "--load", "abc-123"]).unwrap();
-        assert_eq!(args.session_to_resume(), Some("abc-123"));
-    }
-    #[test]
-    fn cli_resume_preferred_over_load() {
-        let mut args = try_parse_pager(&["grok-pager", "--resume", "from-resume"]).unwrap();
-        args.load_session = Some("from-load".into());
-        assert_eq!(args.session_to_resume(), Some("from-resume"));
     }
     #[test]
     fn cli_continue_flag_parses() {

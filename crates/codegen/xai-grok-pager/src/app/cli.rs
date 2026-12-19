@@ -159,15 +159,6 @@ pub struct PagerArgs {
     /// Extra rules to append to the system prompt.
     #[clap(long = "rules", alias = "append-system-prompt")]
     pub rules: Option<String>,
-    /// Compaction mode [summary|transcript|segments].
-    /// `summary` adds no pointer; `transcript` points at the raw transcript; `segments` (default) persists per-segment markdown to grep.
-    /// Sets `GROK_COMPACTION_MODE`.
-    #[clap(long = "compaction-mode", value_name = "MODE", hide = true)]
-    pub compaction_mode: Option<String>,
-    /// Segments verbatim detail [none|minimal|balanced|verbose] (default `verbose`).
-    /// Only affects `--compaction-mode segments`. Sets `GROK_COMPACTION_DETAIL`.
-    #[clap(long = "compaction-detail", value_name = "DETAIL", hide = true)]
-    pub compaction_detail: Option<String>,
     /// Override the agent's system prompt (compat alias: --system-prompt).
     #[clap(
         long = "system-prompt-override",
@@ -187,14 +178,6 @@ pub struct PagerArgs {
         conflicts_with_all = ["continue_last_session"]
     )]
     pub resume_session: Option<String>,
-    /// Resume a previous session by session ID (alias for --resume).
-    #[arg(
-        long = "load",
-        value_name = "SESSION_ID",
-        hide = true,
-        conflicts_with_all = ["continue_last_session"]
-    )]
-    pub load_session: Option<String>,
     /// Set by [`Self::pin_local_resume_target`]: the resume target was resolved (or definitively missed) before the OS sandbox.
     /// Materialization must therefore not re-run local title selection.
     #[clap(skip)]
@@ -207,8 +190,7 @@ pub struct PagerArgs {
     #[arg(
         short = 'c',
         long = "continue",
-        conflicts_with_all = ["resume_session",
-        "load_session"]
+        conflicts_with = "resume_session"
     )]
     pub continue_last_session: bool,
     /// Use a specific session UUID for a **new** conversation (must be a valid UUID and must not already exist under the target session directory).
@@ -254,9 +236,6 @@ pub struct PagerArgs {
     /// Disable subagent spawning.
     #[arg(long = "no-subagents")]
     pub no_subagents: bool,
-    /// Disable structured question prompts from the agent.
-    #[arg(long = "no-ask-user", hide = true)]
-    pub no_ask_user: bool,
     #[arg(skip)]
     pub experimental_memory: bool,
     #[arg(skip)]
@@ -304,14 +283,6 @@ pub struct PagerArgs {
     pub fs_write: bool,
     #[arg(skip)]
     pub no_auto_update: bool,
-    /// Enable the runtime turn-end TodoGate for this session.
-    /// Session-scoped (not persisted).
-    /// Highest precedence: overrides remote `todo_gate_enabled` and the built-in default (which is `false`).
-    #[arg(long = "todo-gate", hide = true)]
-    pub todo_gate: bool,
-    /// Set the installer field in config.toml.
-    #[arg(long = "installer", value_name = "VALUE", hide = true)]
-    pub installer: Option<String>,
     #[arg(skip)]
     pub no_alt_screen: bool,
     #[arg(skip)]
@@ -328,7 +299,7 @@ pub struct PagerArgs {
     pub leader: bool,
     #[arg(skip)]
     pub no_leader: bool,
-    /// Initial prompt for the interactive session, e.g. `prong "fix the bug"`.
+    /// Initial prompt for the interactive session, e.g. `prong --grok "fix the bug"`.
     #[arg(
         value_name = "PROMPT",
         conflicts_with_all = &["single",
@@ -457,14 +428,11 @@ impl PagerArgs {
     pub fn local_workspace_cwd(&self) -> Option<&std::path::Path> {
         self.local_workspace_cwd.as_deref()
     }
-    /// Get the session ID to resume, from either --resume or --load (hidden alias).
+    /// Get the session ID to resume from `--resume`.
     /// Returns `None` when `--resume` was used without a value (the empty-string sentinel).
     /// Use [`resume_most_recent`] to detect that case.
     pub fn session_to_resume(&self) -> Option<&str> {
-        self.resume_session
-            .as_deref()
-            .or(self.load_session.as_deref())
-            .filter(|s| !s.is_empty())
+        self.resume_session.as_deref().filter(|s| !s.is_empty())
     }
     /// Whether `--resume` was used without a session ID (meaning "resume most recent").
     pub fn resume_most_recent(&self) -> bool {
@@ -548,8 +516,6 @@ impl PagerArgs {
                     .is_some_and(|s| !s.is_empty())
                 {
                     self.resume_session = Some(id);
-                } else if self.load_session.as_deref().is_some_and(|s| !s.is_empty()) {
-                    self.load_session = Some(id);
                 }
             }
             return Ok(());
@@ -574,8 +540,6 @@ impl PagerArgs {
             .is_some_and(|s| !s.is_empty())
         {
             self.resume_session = Some(id);
-        } else if self.load_session.as_deref().is_some_and(|s| !s.is_empty()) {
-            self.load_session = Some(id);
         }
         Ok(())
     }
