@@ -11,7 +11,6 @@
 #![deny(clippy::indexing_slicing)]
 pub mod acp;
 pub mod actions;
-pub mod agent_runtime;
 pub mod app;
 pub mod best_effort_stderr;
 pub mod client_identity;
@@ -42,7 +41,6 @@ pub mod notifications;
 pub mod obf;
 pub mod recent_dirs;
 pub mod scrollback;
-pub mod sessions_cmd;
 pub mod settings;
 pub mod signal_streams;
 pub mod slash;

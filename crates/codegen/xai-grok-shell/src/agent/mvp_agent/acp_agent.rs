@@ -125,7 +125,7 @@ impl MvpAgent {
     pub(crate) fn is_freehand_mode(&self) -> bool {
         let cfg = self.cfg.borrow();
         crate::freehand::resolve_session_mode(cfg.session.mode, &cfg)
-            == crate::freehand::SessionMode::Freehand
+            == Some(crate::freehand::SessionMode::Freehand)
     }
 }
 

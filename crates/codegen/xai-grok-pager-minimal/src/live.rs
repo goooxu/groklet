@@ -622,14 +622,14 @@ fn render_config_status_line(
         );
     }
 }
-/// Idle status line: shows `freehand · /help` in FreeHand mode, `/help` in default mode.
+/// Idle status line: shows `freehand · /help` in FreeHand mode, `grok · /help` in Grok mode.
 fn render_idle_hint(buf: &mut Buffer, area: Rect, theme: &Theme) {
     let style = theme.dim().bg(Color::Reset);
     buf.set_style(area, style);
     let hint = if xai_grok_pager::minimal_api::is_freehand_session_mode() {
         "freehand \u{00b7} /help"
     } else {
-        "/help"
+        "grok \u{00b7} /help"
     };
     buf.set_span(area.x, area.y, &Span::styled(hint, style), area.width);
 }

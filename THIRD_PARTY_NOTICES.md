@@ -14,14 +14,14 @@ This repository incorporates or derives from the following open-source works, wh
 - **Prominent Notice of Modifications (Apache-2.0 §4(b)):**
   Prong is a heavily stripped-down, pure-local derivative of `xai-org/grok-build`. Major modifications include:
   - Removed 20 workspace crates and 75+ heavy native/cloud/GUI/database/VCS dependencies (telemetry/OTEL/Sentry, OAuth/cloud sync, SQLite/FTS, MCP/LSP/Plugins/Marketplaces, Worktree/Git engine crates `git2`/`gix`, GUI clipboard, voice/media, Dashboard, and `protoc`).
-  - Converged runtime modes to scrollback-native Minimal terminal UI + headless (`-p` / `agent stdio`), Auto-review permissions, OpenAI Responses API (`/v1/responses`) with keyless custom endpoint and non-streaming fallback support, and 17 pure-local tools.
-  - Added an opt-in FreeHand-compatible session mode (`--session-mode freehand`) and rebranded all user-facing CLI/paths/UI surfaces to **Prong** (`prong`, `~/.prong/`, `.prong/`, `PRONG_HOME`).
+  - Converged runtime modes to scrollback-native Minimal terminal UI + headless (`-p`), Auto-review permissions, OpenAI Responses API (`/v1/responses`) with keyless custom endpoint and non-streaming fallback support, and 17 pure-local tools.
+  - Added explicit symmetric session modes (`--grok` in `~/.grok/sessions/`, `--freehand` in `~/.freehand/sessions/`) and rebranded all user-facing CLI/paths/UI surfaces to **Prong** (`prong`, `~/.prong/`, `.prong/`, `PRONG_HOME`).
 
 ---
 
 ## 2. `microsoft/FreeHand` (MIT License)
 
-- **Used in:** `crates/codegen/xai-grok-shell/src/freehand/` (optional `--session-mode freehand` flat session store, minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn meter, external `git` workspace snapshots, session lock, and trash-based soft deletion)
+- **Used in:** `crates/codegen/xai-grok-shell/src/freehand/` (optional `--freehand` / `--session-mode freehand` flat session store, minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn meter, external `git` workspace snapshots, and `.state/session.lock`)
 - **Source:** https://github.com/microsoft/FreeHand (`src/freehand/prompt.md`, `src/freehand/session.py`, `src/freehand/snapshots.py`, `src/freehand/runtime/agent.py`)
 - **Changes:** Reimplemented in Rust inside `xai-grok-shell::freehand` and bridged into Prong's ACP/Minimal TUI runtime while preserving on-disk compatibility with `~/.freehand/`. Opt-in manual `/compact` uses Prong's native Apache-2.0 `xai-grok-compaction` engine rather than FreeHand's `compaction.py`.
 - **License:** MIT License

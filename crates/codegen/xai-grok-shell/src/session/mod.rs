@@ -1,3 +1,4 @@
+pub use crate::freehand::grok_session_home;
 pub mod acp_types;
 pub mod announcement_state;
 pub mod auto_mode;
