@@ -13,7 +13,14 @@ set -eu
 
 REPO="${PRONG_REPO:-goooxu/prong}"
 VERSION="${PRONG_VERSION:-latest}"
-INSTALL_DIR="${PRONG_INSTALL_DIR:-${HOME}/.local/bin}"
+if [ -n "${PRONG_INSTALL_DIR:-}" ]; then
+    INSTALL_DIR="$PRONG_INSTALL_DIR"
+elif [ -n "${HOME:-}" ]; then
+    INSTALL_DIR="${HOME}/.local/bin"
+else
+    printf 'prong install: %s\n' "HOME is not set; specify PRONG_INSTALL_DIR" >&2
+    exit 1
+fi
 
 say() {
     printf '%s\n' "$*"
@@ -93,7 +100,8 @@ main() {
     fi
 
     tmp_dir="$(mktemp -d)"
-    trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+    stage=""
+    trap 'rm -rf "$tmp_dir" "${stage:-}"' EXIT INT TERM
 
     say "Downloading ${archive} (${VERSION})..."
     download "${base_url}/${archive}" "${tmp_dir}/${archive}"
