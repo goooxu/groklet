@@ -10,7 +10,7 @@
 
 ## Design
 
-- **Display mode**: Scrollback-native Minimal terminal UI + headless mode (`prong -p` / `prong agent stdio`)
+- **Display mode**: Scrollback-native Minimal terminal UI + headless mode (`prong --grok -p` / `prong --freehand -p`)
 - **Permission mode**: Auto-review (fast-path rules + LLM safety classifier)
 - **Inference protocol**: OpenAI Responses API (`/v1/responses`), supporting API-key, dynamic `[auth_provider.*]` command credentials, and keyless custom `base_url` endpoints with SSE streaming and automatic non-streaming fallback
 - **Pure-local core**: 17 local tools (`ReadFile`, `Write`, `SearchReplace`, `ListDir`, `Grep`, `Bash`, `TaskOutput`, `WaitTasks`, `KillTask`, `Monitor`, `Task`, `SendSubagentMessage`, `TodoWrite`, `UpdateGoal`, `AskUserQuestion`), local JSONL sessions, local Hooks, local Skills, and local Subagents
@@ -45,7 +45,7 @@ Verify the binary:
 
 ## Configuration
 
-Prong stores configuration and local session history in `~/.prong/` (overridable via `PRONG_HOME`). Project-level overrides live in `.prong/` (`config.toml`, `hooks/`, `skills/`, `agents/`).
+Prong stores unified configuration in `~/.prong/` (overridable via `PRONG_HOME`), with project-level overrides in `.prong/` (`config.toml`, `hooks/`, `skills/`, `agents/`). Session histories are stored in each mode's upstream-compatible directory (`~/.grok/sessions/` for `--grok`, `~/.freehand/sessions/` for `--freehand`).
 
 Example `~/.prong/config.toml` for any OpenAI Responses API endpoint:
 
@@ -65,48 +65,52 @@ env_key = "OPENAI_API_KEY"       # omit for keyless local/internal endpoints
 # args = ["read", "op://Private/OpenAI/credential"]
 # token_ttl_secs = 3600
 
-# Optional: switch default session manager to FreeHand mode
+# Optional: set a persistent session mode so you don't need --grok / --freehand every time
 # [session]
-# mode = "freehand"
+# mode = "grok"                  # "grok" or "freehand"
 ```
 
 ## Usage
 
+Session commands require an explicit session mode (`--grok` or `--freehand`, or `[session] mode` in `~/.prong/config.toml` / `PRONG_SESSION_MODE`):
+
 ```sh
-# Interactive Minimal terminal session
-prong
+# Interactive Minimal terminal session (choose --grok or --freehand)
+prong --grok
+prong --freehand
 
 # Headless one-shot execution
-prong -p "Summarize the repository structure"
-prong -p "List all Rust crates" --output-format json
-prong -p "Run tests and fix failures" --output-format streaming-json
+prong --grok -p "Summarize the repository structure"
+prong --freehand -p "List all Rust crates" --output-format json
+prong --grok -p "Run tests and fix failures" --output-format streaming-json
 
-# Resume or inspect local sessions
-prong -c                       # continue most recent session
-prong sessions list
-prong export <session-id>
+# Resume, export, or inspect local state
+prong --grok -c                       # continue most recent Grok session (~/.grok/sessions/)
+prong --grok export <session-id>
+prong models
 prong du
 prong inspect
 prong doctor
 ```
 
-## Session modes (`default` vs. `freehand`)
+## Session modes (`--grok` vs. `--freehand`)
 
-Prong ships two coexisting local session managers selectable via `--freehand` / `--session-mode`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml`:
+Prong ships two symmetric, upstream-compatible local session modes selectable explicitly via `--grok` / `--freehand` / `--session-mode <grok|freehand>`, `PRONG_SESSION_MODE`, or `[session] mode` in `~/.prong/config.toml` (use `/resume` inside the TUI to browse, search, resume, or delete sessions):
 
-- **`default` (Prong)**: Harness-managed JSONL sessions under `~/.prong/sessions/<cwd>/<uuid>/`, 17 local tools, and automatic context compaction.
-- **`freehand`** (on-disk compatible with [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)): Flat sessions under `$FREEHAND_HOME/sessions/YYYYMMDD-HHMMSS-<6hex>/` (default `~/.freehand/sessions/`), single `bash` tool + ~200-word minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn context/token/elapsed meter, auto-compaction off (manual `/compact` available), external `git` workspace snapshots under `$FREEHAND_HOME/snapshots/` (`/rewind`), `.state/session.lock`, and soft-delete trash (`$FREEHAND_HOME/trash/`).
+- **`--grok`** (on-disk compatible with [`xai-org/grok-build`](https://github.com/xai-org/grok-build)): Harness-managed JSONL sessions under `$GROK_HOME/sessions/<cwd>/<uuid>/` (default `~/.grok/sessions/`), 17 local tools, local Hooks/Skills/Subagents, and automatic context compaction.
+- **`--freehand`** (on-disk compatible with [`microsoft/FreeHand`](https://github.com/microsoft/FreeHand)): Flat sessions under `$FREEHAND_HOME/sessions/YYYYMMDD-HHMMSS-<6hex>/` (default `~/.freehand/sessions/`), single `bash` tool + ~200-word minimal prompt, model-editable `transcript.json` with SHA-256 detection and `.state/transcript.last_good.json` rollback, per-turn context/token/elapsed meter, auto-compaction off (manual `/compact` available), external `git` workspace snapshots under `$FREEHAND_HOME/snapshots/` (`/rewind`), and `.state/session.lock`.
 
 ```sh
-# Switch via --freehand (or --session-mode freehand, PRONG_SESSION_MODE=freehand, or [session] mode = "freehand")
+# Grok mode (sessions in ~/.grok/sessions/)
+prong --grok
+prong --grok -c
+prong --grok -r <session-id>
+
+# FreeHand mode (sessions in ~/.freehand/sessions/)
 prong --freehand
 prong --freehand -p "Inspect the repo and run tests" --output-format json
 prong --freehand -c
 prong --freehand -r <session-id>
-prong --freehand sessions list
-prong --freehand sessions delete <id>      # soft-delete to ~/.freehand/trash/
-prong --freehand sessions restore <id>
-prong --freehand sessions delete <id> --purge
 ```
 
 ## License & Attribution

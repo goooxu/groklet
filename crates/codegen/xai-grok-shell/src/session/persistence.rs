@@ -33,7 +33,7 @@ use crate::session::storage::relocation::{RelocationError, RelocationView};
 use crate::session::storage::{JsonlStorageAdapter, StorageAdapter};
 use crate::session::visibility::ClassifiedSessionKind;
 use crate::tools::todo::TodoState;
-use crate::util::grok_home::grok_home;
+use crate::freehand::grok_session_home as grok_home;
 use agent_client_protocol as acp;
 use xai_acp_lib::AcpAgentGatewaySender as GatewaySender;
 use xai_grok_sampling_types::ReasoningEffort;
@@ -403,7 +403,7 @@ fn storage_view(sessions_root: &Path) -> RelocationResult<RelocationView> {
 /// A session is only "already local" if it lives under the same cwd as the current invocation.
 /// A session stored under a different cwd does NOT satisfy this check; the caller must still run the remote restore into the requested cwd.
 pub fn session_exists_for_cwd(session_id: &str, cwd: &str) -> bool {
-    let sessions_root = crate::util::grok_home::grok_home().join("sessions");
+    let sessions_root = crate::freehand::grok_session_home().join("sessions");
     session_exists_for_cwd_in_root(session_id, cwd, &sessions_root)
 }
 
@@ -425,7 +425,7 @@ fn session_exists_for_cwd_in_root(session_id: &str, cwd: &str, sessions_root: &P
 /// When a remote session is restored, a new local child is created with `summary.parent_session_id == remote_session_id`.
 /// On a second `grok -r <remote_id>` in the same cwd, this function returns the already-restored child so no duplicate restore is performed.
 pub fn find_local_child_for_remote(remote_session_id: &str, cwd: &str) -> Option<String> {
-    let sessions_root = crate::util::grok_home::grok_home().join("sessions");
+    let sessions_root = crate::freehand::grok_session_home().join("sessions");
     find_local_child_for_remote_in_root(remote_session_id, cwd, &sessions_root)
 }
 
@@ -465,7 +465,7 @@ pub(crate) fn resolve_local_session_for_repo(
     session_id: &str,
     candidate_cwds: &[&str],
 ) -> Option<ResolvedLocalSession> {
-    let sessions_root = crate::util::grok_home::grok_home().join("sessions");
+    let sessions_root = crate::freehand::grok_session_home().join("sessions");
     resolve_local_session_for_repo_in_root(session_id, candidate_cwds, &sessions_root)
 }
 
@@ -1278,7 +1278,7 @@ pub(crate) const WORKTREE_SESSION_KIND: &str = "worktree";
 
 /// Current `grok_home` as a UTF-8 string, or `None` if the path isn't valid UTF-8.
 pub(crate) fn grok_home_string() -> Option<String> {
-    crate::util::grok_home::grok_home()
+    crate::freehand::grok_session_home()
         .to_str()
         .map(String::from)
 }
@@ -3225,7 +3225,7 @@ pub(crate) async fn load_light(
 /// List session summaries, optionally filtered by cwd (absolute path string).
 /// Returns summaries sorted by `last_active_at` (else `updated_at`) descending.
 pub async fn list_summaries(cwd: Option<&str>) -> io::Result<Vec<Summary>> {
-    let root_dir = crate::util::grok_home::grok_home();
+    let root_dir = crate::freehand::grok_session_home();
     let storage: Box<dyn StorageAdapter> = Box::new(JsonlStorageAdapter::with_root(root_dir));
     storage.list_sessions(cwd).await
 }
@@ -3314,7 +3314,7 @@ pub async fn delete_session_history(
     // Also evict when no workspace was named: that row outlives the directory and nothing else prunes it
     if local_removed || cwd.is_none() {
         crate::session::storage::search::evict_session(
-            &crate::util::grok_home::grok_home(),
+            &crate::freehand::grok_session_home(),
             session_id,
         )
         .await;
@@ -3364,7 +3364,7 @@ mod worktree_stamp_tests;
 /// List the `limit` most recently modified session summaries across all workspaces.
 /// Uses stat-based mtime sorting to avoid reading every summary file on disk; final order uses `last_active_at` else `updated_at`.
 pub async fn list_recent_summaries(limit: usize) -> io::Result<Vec<Summary>> {
-    let root_dir = crate::util::grok_home::grok_home();
+    let root_dir = crate::freehand::grok_session_home();
     let storage = JsonlStorageAdapter::with_root(root_dir);
     storage.list_sessions_recent(limit).await
 }

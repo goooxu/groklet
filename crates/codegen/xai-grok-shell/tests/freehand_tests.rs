@@ -13,11 +13,10 @@ use xai_grok_shell::freehand::compaction::{
 use xai_grok_shell::freehand::runtime::{FreehandAgent, FreehandEvent, merge_rollback_items};
 use xai_grok_shell::freehand::snapshots::WorkspaceSnapshots;
 use xai_grok_shell::freehand::store::{
-    TRASHED_AT_FILE, UserMessageRecord, append_user_message_record, atomic_write_json,
-    clear_title, create_session_in, export_markdown, find_session_in, fork_session_in,
-    fork_session_with_options_in, list_sessions_in, parse_transcript_items, purge_session_in,
-    read_manifest, read_transcript_items, restore_session_in, session_summary, set_title,
-    trash_session_in, try_lock_session, validate_session_id,
+    UserMessageRecord, append_user_message_record, atomic_write_json, clear_title,
+    create_session_in, delete_session_in, export_markdown, find_session_in, fork_session_in,
+    fork_session_with_options_in, list_sessions_in, parse_transcript_items, read_manifest,
+    read_transcript_items, session_summary, set_title, try_lock_session, validate_session_id,
 };
 
 fn sample_endpoint() -> FreehandEndpointConfig {
@@ -111,7 +110,6 @@ fn upstream_freehand_session_bidirectional_compat() {
     // Synthesize a session directory matching exact upstream `microsoft/FreeHand` output
     let tmp = TempDir::new().unwrap();
     let sessions_root = tmp.path().join("sessions");
-    let trash_root = tmp.path().join("trash");
     let cwd = tmp.path().join("my-repo");
     fs::create_dir_all(&cwd).unwrap();
 
@@ -236,18 +234,16 @@ fn upstream_freehand_session_bidirectional_compat() {
     let forked = fork_session_in(&sessions_root, &dir, Some("20261217-153100-branch"), None).unwrap();
     assert_eq!(read_transcript_items(&forked).unwrap().len(), 2);
 
-    // 4. Trash & restore work cleanly
-    let trashed = trash_session_in(&sessions_root, &trash_root, sid).unwrap();
-    assert!(trashed.join(TRASHED_AT_FILE).exists());
-    let restored = restore_session_in(&sessions_root, &trash_root, sid).unwrap();
-    assert!(restored.exists());
+    // 4. Hard delete removes the upstream session cleanly
+    let removed = delete_session_in(&sessions_root, sid).unwrap();
+    assert_eq!(removed, sid);
+    assert!(!dir.exists());
 }
 
 #[test]
-fn session_lock_blocks_trash_and_restore_purge_work() {
+fn session_lock_blocks_delete_then_delete_works() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("sessions");
-    let trash = tmp.path().join("trash");
     let cwd = tmp.path().join("proj");
     fs::create_dir_all(&cwd).unwrap();
 
@@ -256,21 +252,13 @@ fn session_lock_blocks_trash_and_restore_purge_work() {
 
     {
         let _lock = try_lock_session(&dir).unwrap();
-        let err = trash_session_in(&root, &trash, "20261218-020000").unwrap_err();
+        let err = delete_session_in(&root, "20261218-020000").unwrap_err();
         assert!(err.to_string().contains("currently busy"));
     }
 
-    let trashed = trash_session_in(&root, &trash, "20261218-020000").unwrap();
+    let removed = delete_session_in(&root, "20261218-020000").unwrap();
+    assert_eq!(removed, "20261218-020000-abcdef");
     assert!(!dir.exists());
-    assert!(trashed.join(TRASHED_AT_FILE).exists());
-
-    let restored = restore_session_in(&root, &trash, "20261218-020000").unwrap();
-    assert!(restored.exists());
-    assert!(!restored.join(TRASHED_AT_FILE).exists());
-
-    let purged = purge_session_in(&root, &trash, "20261218-020000").unwrap();
-    assert_eq!(purged, "20261218-020000-abcdef");
-    assert!(!restored.exists());
 }
 
 #[test]
@@ -718,6 +706,28 @@ auth_provider = "test-vault"
     let cfg_disk = fs::read_to_string(dir.join("config.json")).unwrap();
     assert!(!cfg_disk.contains("minted-dynamic-token-99"));
     assert!(!cfg_disk.contains("test-vault"));
+}
+
+#[test]
+fn explicit_session_mode_has_no_silent_default_and_parses_grok_and_freehand() {
+    use xai_grok_shell::freehand::{SessionMode, resolve_session_mode};
+    assert_eq!(SessionMode::parse_str("grok"), Some(SessionMode::Grok));
+    assert_eq!(SessionMode::parse_str("freehand"), Some(SessionMode::Freehand));
+    assert_eq!(SessionMode::parse_str("default"), None);
+
+    let empty_cfg = xai_grok_shell::agent::config::Config::default();
+    // Without CLI override, env var, or config `[session] mode`, resolve_session_mode must return None
+    if std::env::var_os("PRONG_SESSION_MODE").is_none() {
+        assert_eq!(resolve_session_mode(None, &empty_cfg), None);
+    }
+    assert_eq!(
+        resolve_session_mode(Some(SessionMode::Grok), &empty_cfg),
+        Some(SessionMode::Grok)
+    );
+    assert_eq!(
+        resolve_session_mode(Some(SessionMode::Freehand), &empty_cfg),
+        Some(SessionMode::Freehand)
+    );
 }
 
 #[test]

@@ -1,11 +1,9 @@
 pub use crate::headless::OutputFormat;
-use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueHint};
+use clap::{ArgAction, Parser, Subcommand, ValueHint};
 use std::path::PathBuf;
 /// Top-level commands for the pager binary.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
-    /// Run Prong without the interactive UI
-    Agent(Box<AgentArgs>),
     /// Show the configuration Prong discovers for this directory
     Inspect {
         /// Emit machine-readable JSON output.
@@ -16,8 +14,6 @@ pub enum Command {
     Doctor(crate::doctor_cmd::DoctorArgs),
     /// List available models and exit
     Models,
-    /// List or restore sessions
-    Sessions(crate::sessions_cmd::SessionsArgs),
     /// Export a session transcript as Markdown
     Export(crate::export_cmd::ExportArgs),
     /// Print version information
@@ -30,63 +26,6 @@ pub enum Command {
     /// Show what the prong home (~/.prong) uses on disk
     #[command(name = "du", visible_alias = "disk-usage")]
     DiskUsage(crate::disk_usage_cmd::DiskUsageArgs),
-}
-/// Arguments for the `agent` subcommand.
-#[derive(Debug, clap::Args, Clone)]
-pub struct AgentArgs {
-    #[arg(skip)]
-    pub reauthenticate: bool,
-    /// Model ID to use
-    #[arg(short = 'm', long = "model", value_name = "MODEL")]
-    pub model: Option<String>,
-    /// Reasoning effort for reasoning models
-    #[clap(
-        long = "reasoning-effort",
-        visible_alias = "effort",
-        value_name = "EFFORT",
-        overrides_with = "reasoning_effort"
-    )]
-    pub reasoning_effort: Option<String>,
-    #[arg(skip)]
-    pub yolo: bool,
-    /// Path to an agent profile file.
-    #[arg(long = "agent-profile", value_name = "PATH")]
-    pub agent_profile: Option<PathBuf>,
-    #[arg(skip)]
-    pub plugin_dirs: Vec<PathBuf>,
-    #[arg(skip)]
-    pub leader: bool,
-    #[arg(skip)]
-    pub no_leader: bool,
-    #[command(flatten)]
-    pub headless: HeadlessArgs,
-    #[arg(skip)]
-    pub cli_chat_proxy_base_url: Option<String>,
-    /// Override the public xAI API base URL.
-    #[arg(long = "xai-api-base-url")]
-    pub xai_api_base_url: Option<String>,
-    /// Agent runtime mode
-    #[command(subcommand)]
-    pub mode: Option<AgentCmd>,
-}
-impl AgentArgs {
-    /// Third-party plugins are disabled; always returns an empty list.
-    pub fn canonical_plugin_dirs(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-}
-/// Agent sub-subcommands.
-#[derive(Debug, Subcommand, Clone)]
-pub enum AgentCmd {
-    /// Run the agent over stdio (ACP JSON-RPC)
-    Stdio,
-}
-#[derive(Debug, clap::Args, Clone, Default)]
-pub struct HeadlessArgs {
-    #[arg(skip)]
-    pub grok_ws_origin: Option<String>,
-    #[arg(skip)]
-    pub grok_ws_url: Option<String>,
 }
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -116,11 +55,24 @@ pub struct PagerArgs {
     /// Working directory.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
-    /// Session management mode: `default` (Prong JSONL) or `freehand` (model-editable transcript.json + snapshots.git).
+    /// Session management mode: `grok` (`~/.grok/sessions/`) or `freehand` (`~/.freehand/sessions/`).
     #[arg(long = "session-mode", value_enum, global = true)]
     pub session_mode: Option<xai_grok_shell::freehand::SessionMode>,
-    /// Shortcut for `--session-mode freehand`.
-    #[arg(long = "freehand", global = true, action = ArgAction::SetTrue)]
+    /// Shortcut for `--session-mode grok` (Grok-compatible sessions in `~/.grok/sessions/`).
+    #[arg(
+        long = "grok",
+        global = true,
+        action = ArgAction::SetTrue,
+        conflicts_with_all = ["freehand", "session_mode"]
+    )]
+    pub grok: bool,
+    /// Shortcut for `--session-mode freehand` (FreeHand-compatible sessions in `~/.freehand/sessions/`).
+    #[arg(
+        long = "freehand",
+        global = true,
+        action = ArgAction::SetTrue,
+        conflicts_with_all = ["grok", "session_mode"]
+    )]
     pub freehand: bool,
     #[arg(skip)]
     pub leader_socket: Option<PathBuf>,
@@ -444,11 +396,16 @@ impl PagerArgs {
         }
     }
     /// Parse CLI arguments without applying side effects.
-    /// Effective CLI session-mode override (`--session-mode` takes precedence over `--freehand`).
+    /// Effective CLI session-mode override (`--session-mode` takes precedence over `--grok`/`--freehand`).
     pub fn effective_cli_session_mode(&self) -> Option<xai_grok_shell::freehand::SessionMode> {
         self.session_mode.or_else(|| {
-            self.freehand
-                .then_some(xai_grok_shell::freehand::SessionMode::Freehand)
+            if self.grok {
+                Some(xai_grok_shell::freehand::SessionMode::Grok)
+            } else if self.freehand {
+                Some(xai_grok_shell::freehand::SessionMode::Freehand)
+            } else {
+                None
+            }
         })
     }
 
@@ -459,25 +416,10 @@ impl PagerArgs {
             .map(std::path::Path::new)
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            .filter(|n| *n == "prong" || *n == "agent")
+            .filter(|n| *n == "prong")
             .unwrap_or("prong")
             .to_owned();
-        let raw_args: Vec<String> = std::env::args().skip(1).collect();
-        let is_freehand = detect_freehand_from_argv(&raw_args);
-        let mut cmd = Self::command();
-        if !is_freehand {
-            cmd = cmd.mut_subcommand("sessions", |sc| {
-                sc.mut_subcommand("restore", |c| c.hide(true))
-                    .mut_subcommand("trash", |c| c.hide(true))
-                    .mut_subcommand("list", |c| c.mut_arg("all", |a| a.hide(true)))
-                    .mut_subcommand("delete", |c| {
-                        c.about("Permanently delete a session from local history")
-                            .mut_arg("purge", |a| a.hide(true))
-                    })
-            });
-        }
-        let matches = cmd.get_matches_from(std::iter::once(bin_name).chain(raw_args));
-        Self::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+        Self::parse_from(std::iter::once(bin_name).chain(std::env::args().skip(1)))
     }
     /// Apply launch-directory path anchoring and `--cwd` after early commands have been dispatched without filesystem or process initialization.
     pub fn apply_cwd(self) -> anyhow::Result<Self> {
@@ -594,7 +536,7 @@ impl PagerArgs {
             return Ok(());
         };
         if xai_grok_shell::freehand::effective_session_mode_fast(self.effective_cli_session_mode())
-            == xai_grok_shell::freehand::SessionMode::Freehand
+            == Some(xai_grok_shell::freehand::SessionMode::Freehand)
         {
             if let Ok(dir) = xai_grok_shell::freehand::store::find_session(
                 &target,
@@ -694,35 +636,4 @@ impl PagerArgs {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     }
-}
-
-/// Pre-parse helper used before `clap` renders `--help` so `prong sessions --help`
-/// dynamically shows or hides FreeHand-only subcommands (`restore`, `trash`, `--purge`, `--all`).
-fn detect_freehand_from_argv(args: &[String]) -> bool {
-    let mut explicit: Option<xai_grok_shell::freehand::SessionMode> = None;
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i) {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--freehand" {
-            if explicit.is_none() {
-                explicit = Some(xai_grok_shell::freehand::SessionMode::Freehand);
-            }
-        } else if let Some(val) = arg.strip_prefix("--session-mode=") {
-            if let Some(m) = xai_grok_shell::freehand::SessionMode::parse_str(val) {
-                explicit = Some(m);
-            }
-        } else if arg == "--session-mode" {
-            if let Some(next) = args.get(i + 1)
-                && let Some(m) = xai_grok_shell::freehand::SessionMode::parse_str(next)
-            {
-                explicit = Some(m);
-                i += 1;
-            }
-        }
-        i += 1;
-    }
-    xai_grok_shell::freehand::effective_session_mode_fast(explicit)
-        == xai_grok_shell::freehand::SessionMode::Freehand
 }
