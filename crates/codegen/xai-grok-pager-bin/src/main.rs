@@ -42,8 +42,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
     use xai_grok_telemetry::process_info::LeaderMode::Standalone;
     let (entrypoint, interactivity) = match command {
         Some(
-            Command::Config
-            | Command::Inspect { .. }
+            Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Models
             | Command::Export(_)
@@ -64,8 +63,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
     match command {
         None | Some(Command::Models) => true,
         Some(
-            Command::Config
-            | Command::Inspect { .. }
+            Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Export(_)
             | Command::Version { .. }
@@ -530,6 +528,10 @@ fn main() {
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
         return;
     }
+    if args.config_guide {
+        xai_grok_pager::app::print_config_guide();
+        return;
+    }
     xai_grok_pager_minimal::install();
     #[cfg(all(feature = "test-seams", debug_assertions))]
     test_seam::install();
@@ -695,10 +697,6 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
     let update_config = build_update_config();
     if let Some(command) = args.command.take() {
         match command {
-            Command::Config => {
-                xai_grok_pager::app::print_config_guide();
-                return Ok(());
-            }
             Command::Version { json } => {
                 if json {
                     let payload = serde_json::json!({
