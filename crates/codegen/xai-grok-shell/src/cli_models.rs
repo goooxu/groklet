@@ -9,8 +9,10 @@ pub enum AuthStatus {
     ApiKey,
     /// Auth host from `grok_ws_origin` (scheme stripped).
     LoggedIn(String),
-    /// Catalog key of the first model with own `api_key`/`env_key`.
+    /// Catalog key of the first model with own `api_key`/`env_key`/`auth_provider`.
     ModelCredentials(String),
+    /// Catalog key of the first keyless custom endpoint (`base_url` outside xAI cloud).
+    CustomEndpoint(String),
     DeploymentKey,
     NotAuthenticated,
 }
@@ -33,11 +35,19 @@ impl AuthStatus {
         if crate::agent::auth_method::should_advertise_xai_api_key(
             agent_config.grok_com_config.api_key_auth_disabled(),
             models.values(),
-        ) && let Some(name) = models
-            .iter()
-            .find_map(|(name, entry)| entry.has_own_credentials().then(|| name.clone()))
-        {
-            return Self::ModelCredentials(name);
+        ) {
+            if let Some(name) = models
+                .iter()
+                .find_map(|(name, entry)| entry.has_own_credentials().then(|| name.clone()))
+            {
+                return Self::ModelCredentials(name);
+            }
+            if let Some(name) = models
+                .iter()
+                .find_map(|(name, entry)| entry.is_custom_endpoint().then(|| name.clone()))
+            {
+                return Self::CustomEndpoint(name);
+            }
         }
         if agent_config.endpoints.deployment_key.is_some() {
             return Self::DeploymentKey;
