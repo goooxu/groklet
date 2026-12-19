@@ -89,6 +89,11 @@ pub fn detect() -> ColorLevel {
 }
 
 /// The raw cached detection, without the terminal-native lock cap.
+pub fn detect_terminal_level() -> ColorLevel {
+    detect_raw()
+}
+
+/// The raw cached detection, without the terminal-native lock cap.
 fn detect_raw() -> ColorLevel {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(level) = test_level_override() {
