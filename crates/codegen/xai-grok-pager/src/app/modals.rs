@@ -1067,9 +1067,17 @@ impl AgentView {
                         crossterm::event::KeyCode::Char('d') | crossterm::event::KeyCode::Char('D')
                     )
                 {
+                    let target_idx = if entry_map.get(state.selected).and_then(|e| e.as_ref()).is_some() {
+                        state.selected
+                    } else if let Some(first_sel) = entry_map.iter().position(|e| e.is_some()) {
+                        state.selected = first_sel;
+                        first_sel
+                    } else {
+                        state.selected
+                    };
                     *pending_delete =
                         crate::views::session_picker::pending_delete_from_selection(
-                            state.selected,
+                            target_idx,
                             &entry_map,
                             entries.as_deref(),
                             content_results.as_deref(),

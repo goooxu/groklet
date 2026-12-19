@@ -487,7 +487,13 @@ impl AgentView {
         if self.active_modal.is_some() {
             return match ev {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    if registry.lookup(key, When::Always) == Some(ActionId::Quit) {
+                    let picker_ctrl_d = matches!(
+                        self.active_modal,
+                        Some(crate::views::modal::ActiveModal::SessionPicker { .. })
+                    ) && key.modifiers == KeyModifiers::CONTROL
+                        && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'));
+                    if !picker_ctrl_d && registry.lookup(key, When::Always) == Some(ActionId::Quit)
+                    {
                         return InputOutcome::Unchanged;
                     }
                     self.handle_modal_key_with_registry(key, registry)
@@ -703,7 +709,13 @@ impl AgentView {
         if self.active_modal.is_some() {
             return match ev {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
-                    if registry.lookup(key, When::Always) == Some(ActionId::Quit) {
+                    let picker_ctrl_d = matches!(
+                        self.active_modal,
+                        Some(crate::views::modal::ActiveModal::SessionPicker { .. })
+                    ) && key.modifiers == KeyModifiers::CONTROL
+                        && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'));
+                    if !picker_ctrl_d && registry.lookup(key, When::Always) == Some(ActionId::Quit)
+                    {
                         return InputOutcome::Unchanged;
                     }
                     self.handle_modal_key_with_registry(key, registry)

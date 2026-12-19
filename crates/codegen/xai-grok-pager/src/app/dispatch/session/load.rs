@@ -158,6 +158,7 @@ fn dispatch_load_session_ungated(
         return vec![];
     }
     invalidate_picker_fetch_on_dismiss(app);
+    app.exit_on_startup_picker_cancel = false;
     if focus_if_session_already_open(app, &session_id, chat_kind).is_some() {
         #[cfg(feature = "local-workspace")]
         {
@@ -1661,6 +1662,10 @@ pub(in crate::app::dispatch) fn dispatch_show_session_picker(app: &mut AppView) 
 /// The welcome fields survive the close, so their in-flight fetches must be invalidated here.
 pub(in crate::app::dispatch) fn dispatch_session_picker_closed(app: &mut AppView) -> Vec<Effect> {
     invalidate_picker_fetch_on_dismiss(app);
+    if app.exit_on_startup_picker_cancel {
+        app.exit_on_startup_picker_cancel = false;
+        return vec![Effect::Quit];
+    }
     vec![]
 }
 /// Fetch invalidation shared by every picker-dismissal path.
